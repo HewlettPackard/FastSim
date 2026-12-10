@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** In progress — phases 1–2 done; phase 3a in progress (3a.1–3a.4 done)
+- **Status:** In progress — phases 1–2 done; phase 3a in progress (3a.1–3a.4 done; 3a.5 partly written)
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -462,6 +462,71 @@ reservation", and pin or test the pandas major version. Changes output: yes
 are otherwise symmetric. The only leak found is R3 (`job.nodes` changing
 between start and end).
 
+### 3a.5 `partition.py`, `fairshare.py`, `priority_sorters.py` (in progress)
+
+Read in full. The confirmed items are written up below; the rest are reading
+notes still to be finalised (and some to be checked against SLURM in phase 4).
+R4 (fairshare ties) is under Findings.
+
+#### C3 — Power-aware priority cannot be enabled (`crash`, confirmed)
+
+- Setting `power_weight` in the YAML (with `power_alpha/beta/gamma` and
+  `power_time_boost_start/end`) raises at init: `ValueError: P_min and P_max
+  must be provided for regression energy model.` `Controller.__init__`
+  (`controller.py:271-284`) never passes `P_min`/`P_max`. The YAML has `Pmin`/
+  `Pmax`, which nothing forwards.
+- The `--power_weight` and `--power_alpha` CLI flags (`main.py:273-274`) are
+  parsed but never used.
+- `slurm.conf`'s `PriorityWeightPower` (764,730,000 here) is read into the config
+  (`config.py:71`) but never used. The sorter reads `config.power_weight`.
+- `configs/kestrel_conf.yaml` (the README's "live power-aware example") sets
+  no `power_weight`, so it runs without the power factor.
+- Also (read): if `re_fp` is absent from the YAML, `getattr(..., None)` gives
+  None, and `None != ""` sends it to `_initialize_re_map(None)`, which would
+  fail. `_power_priority_re` is never registered as a factor (dead code;
+  `_power_priority` is the one used).
+- Consequence: the public code cannot run the power-aware factor at all.
+- Fix: forward `Pmin`/`Pmax`; settle on one source for the weight (YAML key vs
+  `PriorityWeightPower`) and wire up or remove the CLI flags.
+- Changes output: no for existing runs; enables the feature.
+
+#### R5 — Job-size factor is effectively zero (`wrong-result`, confirmed by arithmetic)
+
+`self.size_weight = size_weight // total_nodes` (`priority_sorters.py:77`)
+and `_size_priority = min(job.nodes / 256, 1) * self.size_weight` (`:206`).
+The earlier form was `job.nodes * self.size_weight`, i.e. `W·nodes/total`
+(git: `ee8d0e4` → `652b7dd`). The cap was added without removing the
+division. With `PriorityWeightJobSize` 221,771,700 and 2,314 nodes, the
+maximum size contribution is **95,839**, against weights of 30.6M (age),
+38.2M (partition), 76.5M (QOS) and 397.7M (fairshare). Job size has no real
+effect on priority. The hard-coded `256` is a system-specific constant (it
+matches `max_switch_nodes`, but is a separate literal). SLURM's size factor is
+`nodes / total_nodes` (PriorityFlags such as `SMALL_RELATIVE_TO_TIME` and
+`MAX_TRES` change this; phase 4).
+- Fix: `nodes / total_nodes * W` (or the configured SLURM variant), with no
+  literal 256.
+- Changes output: yes.
+
+Reading notes (to finalise):
+- priority: ties go to `(priority, wait, uniq_id)` ascending, popped from the
+  end, so equal-priority, equal-age jobs (e.g. array elements) run in hash
+  order. SLURM breaks ties by job ID. Phase 4 verify. Partition and QOS
+  factors are normalised by the max in `data_reader` (OK). Age uses
+  `launch_time`, i.e. eligibility (OK). `PriorityFlags=MAX_TRES` is not
+  modelled. Performance: 13.2M per-job factor sums per sort (cache per sort).
+- fairshare: decay `(1 - ln2/T)^Δt` and usage `nodes·Δt·decay^Δt` match
+  SLURM's `priority_multifactor`. No double counting at job finish (checked).
+  Initial usage is 0 for everyone (TODO: historical usage), so fairshare is
+  uninformed at sim start (fidelity; data-limited). Usage is in node-seconds,
+  not TRES billing (`MAX_TRES`, `TRESBillingWeights`): fidelity, phase 4.
+  Ties between accounts are not handled (documented NOTE). `_load_tree_slurm`
+  uses `iterrows` (init cost).
+- partition: rack = `nid[:5]` (S-list, MS1). `Partition.add_node` re-sorts
+  the partition's node list on every add (O(n² log n) init; performance).
+  `Node.bf_free_blocks_start` is unused (hygiene). `node.free` mixes "busy"
+  and "reserved", and stays False after a job ends on a reserved node; it's
+  used only for stats (planned/idle counts), not scheduling.
+
 ### S-list — system-specific code (inventory in progress)
 
 | Where | What | Proposed |
@@ -518,9 +583,22 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 
 ## Next
 
-- Phase 3a: line-by-line review of `controller`, `job_queue`, `partition`,
-  `fairshare`, `priority_sorters`, starting with the main loop and backfill
-  (31% of runtime, 300-line `_get_backfill_jobs`).
+- Finish 3a.5: finalise the reading notes above into findings (category,
+  evidence, output change), then report group 5 to the maintainer. Then
+  phase 3b (`data_reader`, `config`, configs, README). Open 3b checks noted
+  above: where cancelled jobs are dropped; whether overlapping down events
+  survive cleaning (ND3); the R6 root cause at `data_reader.py:868-879`; and
+  the `initialize` start time vs the `sim_start` filters.
+- Phase 3c checks noted above: post-processing merging of `resub_*` rows
+  (ND1); which submit time the metrics use (Q8); C1 in serve mode.
+- Maintainer decisions so far: R1 → Option A (dump reservation
+  flags/users/accounts); MS1 → make the same-rack wait configurable, with
+  per-job `--switches` parsing as a separate issue.
+- Scratch probes used in 3a (session scratchpad, not committed): backfill
+  probe (B1 stats), queue/QOS end-of-run probe, fairshare tie probe,
+  `job_queue` repro script, an R1-fixed scratch copy of `scheduler/`, and a
+  `max_switch_wait: 0` config variant. Their methods and results are
+  recorded above; recreate them from these descriptions if needed.
 - The audit tools are in `scripts/` and ship in the audit PR together with
   this note (decided 2026-12-10, instead of a separate PR, so they don't live
   only in a session scratchpad). Usage and caveats are in their docstrings.
