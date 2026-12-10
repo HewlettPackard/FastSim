@@ -20,22 +20,57 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 
 import re # Needed for parsing node IDs
 import itertools # Needed for parsing node IDs
 import traceback
 
+import numpy as np
 import pandas as pd
+
+
+_PLAIN_SCALARS = (
+    type(None), str, bool, int, float, complex,
+    datetime, date, timedelta, np.generic, pd.Timestamp, pd.Timedelta,
+)
+
+
+def _first_non_plain(value):
+    """
+    Return the first value in `value` (searching inside lists/tuples/dicts)
+    that is not a builtin, NumPy, pandas or datetime scalar, or None if all
+    values are plain.
+    """
+    if isinstance(value, _PLAIN_SCALARS) or value is pd.NaT:
+        return None
+    if isinstance(value, (list, tuple)):
+        items = value
+    elif isinstance(value, dict):
+        items = itertools.chain(value.keys(), value.values())
+    else:
+        return value
+    for item in items:
+        bad = _first_non_plain(item)
+        if bad is not None:
+            return bad
+    return None
 
 
 def job_history_to_df(job_history):
     """
     Convert a list of finished Job objects to a plain DataFrame for saving.
 
-    Object-valued fields are converted to plain values (names, node IDs,
-    stringified timestamps); the assoc reference is dropped. Used by both the
-    periodic checkpoint and the final save so the two cannot drift.
+    Every value written is a builtin, NumPy, pandas or datetime value (or a
+    list/tuple/dict of them), so a results file loads without `scheduler/`
+    importable. Object-valued fields are converted: qos/partition to names,
+    state to its JobState name, dependency to the dependency string as
+    submitted, assigned_nodes to a sorted list of node IDs, and timeline
+    timestamps to strings; the assoc reference is dropped. A TypeError is
+    raised if any other field would carry a live object.
+
+    Used by both the periodic checkpoint and the final save so the two cannot
+    drift.
     """
     jobs = []
     for i, job in enumerate(job_history):
@@ -47,8 +82,12 @@ def job_history_to_df(job_history):
                     continue
                 elif key in ['qos', 'partition', 'partition_qos']:
                     job_dict[key] = value.name
+                elif key == 'state':
+                    job_dict[key] = value.name
+                elif key == 'dependency':
+                    job_dict[key] = None if value is None else value.raw
                 elif key == 'assigned_nodes':
-                    job_dict[key] = set(node.nid for node in value)
+                    job_dict[key] = sorted(node.nid for node in value)
                 elif key == 'node_timeline':
                     job_dict[key] = [(str(ts), cnt) for ts, cnt in value]
                 elif key == 'wait_history':
@@ -59,6 +98,19 @@ def job_history_to_df(job_history):
         except Exception:
             print(f'Error while adding job {i} of {len(job_history)}')
             traceback.print_exc()
+
+    # Guard: fail loudly rather than write a results file that needs the
+    # simulator's classes to load (e.g. a new Job attribute holding an object).
+    for job_dict in jobs:
+        for key, value in job_dict.items():
+            bad = _first_non_plain(value)
+            if bad is not None:
+                raise TypeError(
+                    f"job_history_to_df: field '{key}' of job {job_dict.get('jid')} holds a "
+                    f"{type(bad).__module__}.{type(bad).__qualname__}; convert it to a plain "
+                    "value in job_history_to_df so results stay loadable without scheduler/."
+                )
+
     return pd.DataFrame(jobs)
 
 def print_and_log(logger, message, sep: str | None = None, *, also_print: bool = True):

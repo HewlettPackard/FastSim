@@ -1324,6 +1324,10 @@ class Dependency:
 
         Dependency_args Example: afterok:811795
         """
+        # The dependency exactly as submitted (e.g. "afterok:811795"); this, not
+        # the parsed conditions (which come to hold Job objects), is what gets
+        # written to the results output.
+        self.raw = dependency_args
         self.job_user_name = (user, name)
         self.delimiter = "?" if "?" in dependency_args else ","
 
