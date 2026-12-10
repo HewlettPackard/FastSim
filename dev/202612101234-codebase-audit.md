@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** In progress — phases 1–2 done; phase 3 next
+- **Status:** In progress — phases 1–2 done; phase 3a in progress (3a.1–3a.2 done)
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -219,8 +219,10 @@ Related (read, not yet measured): on the single-node "terminate and
 respawn" path, `job.end` is set to the down time but `job.runtime` is left
 unchanged, so `_end_job` charges energy for the full runtime, and the
 respawned job (`resub_*`) charges the remainder again (double-counted
-energy); the fairshare usage update likely does the same. The 27
-`end - start != runtime` rows in the output are probably these jobs.
+energy). The fairshare usage update does **not** double-count (phase 3a:
+`job_finish_usage_update` uses `min(endlimit, now) - max(last_calc, start)`,
+which is time-based, not `runtime`-based). The 27 `end - start != runtime`
+rows in the output are probably these jobs.
 
 - Fix: release QOS quota and power for the removed node at shrink time
   (`partition_qos` per-node release; `power_usage -= true_node_power`), and
@@ -239,12 +241,102 @@ logged step (read; to reproduce).
 - Fix: guard on `self.run_logs`, or have serve mode set up run logs.
 - Changes output: no.
 
+### R4 — Fairshare ties fail for users with no usage (`wrong-result`, confirmed)
+
+`fairshare.py:544` detects LevelFS ties with
+`abs(levelfs - last_leaf_levelfs) <= self._tie_eps`. A user with no usage
+has `levelfs = inf`, and `inf - inf` is `nan`, so the comparison is always
+False and zero-usage users are **never** tied. Each gets its own rank, in
+the order the siblings are sorted, which is by `(levelfs, name)` descending.
+So the order is reverse alphabetical by user name. The tolerance replaced an exact `==`
+check (`ee7c019`, pre-public history) that handled `inf == inf` correctly.
+SLURM's Fair Tree gives tied LevelFS values the same rank.
+
+Evidence (probe at sim start, baseline): all 4,314 user associations have
+zero usage (initial usage is 0, see the TODO in `_load_tree_slurm`), and
+they get **4,314 distinct fairshare factors spanning 0.0 to 1.0**; in 513 of
+566 accounts, sibling users with identical (zero) usage get different
+factors. With `PriorityWeightFairshare=397,659,600` (the largest non-power
+weight in this `slurm.conf`), a job's priority at sim start can differ by up
+to ~4×10⁸ purely by the alphabetical position of its user name. Users who
+stay idle keep this spread for the whole run.
+
+- Fix: treat equal infinities as ties
+  (`a == b or abs(a - b) <= eps`), or compare with `math.isclose` after an
+  `isinf` check.
+- Changes output: yes, likely substantially (priority order).
+
+## Phase 3a: core engine review
+
+Evidence and output-change labels as in "Finding categories". Probes are in
+the session scratchpad. Each was a baseline run with methods monkeypatched
+(no `scheduler/` changes), and each produced output byte-identical to
+`baseline_5808717.pkl` unless noted otherwise.
+
+### 3a.1 Main loop (`run_sim`, `_step`) and main scheduler (`_sched_main`)
+
+**Main-loop timing lead: resolved, no defect.** `next_bf_sleep` is always
+bound before it is read, because `bf_loop_active` only becomes True in a
+step that has just set it. `small_sched_waiting_time` acts as an extra
+`min()` term. A stale value can at most repeat a step at the same timestamp,
+never go backwards (the harness saw no time reversal in 174,869 steps). The
+code is hard to follow, and the fix phase should fold it into the single
+`min()` (the existing TODO).
+
+| ID | Finding | Category | Evidence | Output change |
+|---|---|---|---|---|
+| L1 | Node down/up, reservation start/end and job-cancel times are not in the event-time `min()` (`controller.py:684-690`); they are processed at the next step that happens for another reason. Lateness is bounded by step spacing (≤ ~32 s: bf cycles every `bf_interval` + 2.5 s). The down duration is applied from the processing time (`up_time = self.time + duration`, `:1926`), so up times shift too. | fidelity-divergence | read | yes, small |
+| L2 | Event-triggered ("small") scheduling runs only on job-finish events (`:738-743`), not on submissions. To verify in phase 4 how SLURM with `defer` triggers `schedule()` on submit. | fidelity-divergence | read | yes |
+| L3 | `sched_min_interval` is measured from the last *event-triggered* pass only; periodic passes don't update `previous_small_sched`. SLURM measures from the end of any pass. | fidelity-divergence | read | yes, small |
+| L4 | SLURM scheduler limits that this `slurm.conf` sets but the sim ignores: `max_sched_time`, `sched_max_job_start` (200), `partition_job_depth` (1000), `bf_max_job_user_part` (2000), `batch_sched_delay`, `max_rpc_cnt`. Already listed as "not yet implemented" in `config.py`. | fidelity-divergence | read | yes, if implemented |
+| L5 | `max_steps` stops after `max_steps + 1` steps (`>` instead of `>=`). | hygiene | read | no |
+| MS1 | **Same-rack wait applies to every job.** Every job of ≤ `max_switch_nodes` (256) nodes waits up to `max_switch_wait` (172,800 s = 2 days, from `slurm.conf`) for nodes on one "rack" (the first 5 characters of the node name). This applies in the main, reservation and backfill schedulers. SLURM applies `max_switch_wait` only to jobs that request `--switches`; only 37 of 4.2M jobs in the trace's submit lines do. This `slurm.conf` uses `topology/tree` with `TopologyParam=dragonfly`, which is best-effort placement with no waiting. Measured with `max_switch_wait: 0`: mean wait 5.14 → 5.18 h, p95 34.5 → 38.2 h, multi-node jobs spanning >1 rack 116 → 668, and `resub_*` splinter jobs 38 → 486 (once jobs no longer pack into cabinets, a node-down finds no free swap node more often). Small effect on waits in this window, larger effect on placement and node-down handling. Proposal: apply the wait only to jobs whose submit line has `--switches=count[@time]`, with leaf switches from `topology.conf` or config (see S-list). | fidelity-divergence, system-specific | confirmed (counterfactual run) | yes |
+| MS2 | 113 jobs span multiple racks even though they started before their switch-wait expired. These are probably node-down swaps (`_find_replacement_node` ignores racks). | inconsistency | read | — |
+| MS3 | `_sched_main` scans every free node for every job (`:1175`), and removes from a list (`:1216`). | performance | read (profile) | no |
+
+**Partition-failed withholding** (open lead): `_sched_main` drops every node
+of a partition from the free list once a job in that partition can't start.
+From my reading this matches SLURM's `fail_by_part` handling (it removes the
+partition's nodes from `avail_node_bitmap`). It stays a phase-4 check
+against source.
+
+### 3a.2 Backfill (`_prep_new_bf`, `_prep_bf_map`, `_prep_bf_q`, `_backfill`, `_get_backfill_jobs`)
+
+How it works, for reference. Kestrel baseline values:
+- `bf_max_time` 700 s; `bf_yield_interval` 2 s; `bf_yield_sleep` 0.5 s.
+- So 280 lock holds per cycle, and `approx_bf_try_per_sec` 3 gives 6 jobs per hold, or ≤ 1,680 jobs tested per cycle.
+- `bf_resolution` 600 s; `bf_window` 11 days.
+
+At the start of a cycle, `_prep_bf_map` snapshots `free_blocks` into a map relative to the cycle
+start. Each hold tests up to 6 jobs against the snapshot, treating
+`bf_secs_past` as "now", and plans the jobs that can't start yet by carving
+their window out of the snapshot.
+
+Probe on the baseline:
+- 27,102 cycles; median queue length at cycle start 0.
+- Only 215 cycles ended because they ran out of lock holds.
+- 33,256 backfill starts (84% of all job starts).
+- The `bf_done` early exit never fired (coverage: `controller.py:1494` unexecuted), and neither did the `KeyError` paths.
+
+| ID | Finding | Category | Evidence | Output change |
+|---|---|---|---|---|
+| B1 | **Stale "now" in later lock holds.** The fit test (`:1563`) is `interval_end >= interval_start + reqtime`, and a job is started "now" if `usage_block_start <= bf_secs_past` (`:1651`). But the job really starts at `self.time`, which is later than both. (a) `bf_secs_past` advances by `bf_yield_interval` (2 s) per hold while the clock advances by interval + sleep (2.5 s), so it lags elapsed time by up to 139.5 s at hold 280. (b) The fit test doesn't use "now" at all. Result: 133 of 33,256 backfill starts overran their finite free interval, median 85 s, max 105 s. In the baseline those finite ends can only be earlier backfill plans (no reservations), so each overrun delays a higher-priority job's planned start. With reservations (after R1), the same gap lets a backfilled job run into a reservation's start. Fix: `rel_now = (self.time - cycle_start)` and require `interval_end >= max(interval_start, rel_now) + reqtime`. | wrong-result | confirmed | yes, small |
+| B2 | `bf_resolution` floors both the start and the end of a planned block (`:1664-1670`), so a planned window can end up to 600 s before the job's time limit and later plans can overlap it. To verify against SLURM's rounding in phase 4. | fidelity-divergence | read | yes |
+| B3 | Any node down/up or reservation change during a cycle empties `bf_queue` (`:1946`, `:2000`, `:2008`; the comment says "even with bf_continue"). The `slurm.conf` docs say `bf_continue` keeps processing "even if job or node state changes". Phase 4 check against source. With 466 nodes having down events in 3 days, this may truncate many cycles (not measured yet). | fidelity-divergence | read | yes |
+| B4 | `_prep_bf_q`'s `KeyError` handler (`:1424`) only logs, which leaves `self.bf_done` from the **previous** cycle (or unset on the first cycle, which then fails with `AttributeError`). It's reached when a reservation queue's key isn't in `partitions.free_blocks`; it's unreached in the baseline. Fix: build `bf_done` with `bf_max_reqtime.get(resv, 0)`. | wrong-result | read | no (baseline) |
+| B5 | Rack mode: trimming an early interval removes its nodes from `valid_nodes_by_rack` (`:1614-1616`) even when the same node is also valid through a later interval. This happens after a plan splits a node's free time in two. It undercounts, so a job can be left unplanned or unstarted when it fits. | wrong-result | read | yes, small |
+| B6 | If a "start now" job loses a node to the main scheduler during the yield (`:1658`), it isn't started, but the bookkeeping still carves its window out of the snapshot. Its nodes stay blocked for the rest of the cycle, and the job isn't retried. | inconsistency | read | yes, small |
+| B7 | Reservation jobs are tested before all normal jobs, whatever their priority (`_prep_bf_q` appends them last, then pops from the end). The same holds in the main pass (`_sched_reservations` runs before `_sched_main`). SLURM keeps one priority-ordered list. | fidelity-divergence | read | yes (only with reservation jobs) |
+| B8 | Per job, `sorted(free_blocks.items())` plus a partition filter over every node of every interval (`:1519`, `:1565-1572`); `_prep_bf_map` walks every node every cycle (13% of runtime). Proposal: keep intervals sorted, and cache node sets per partition. | performance | read (profile) | no |
+| B9 | `_backfill` removes started jobs with `list.remove` (`:1456`), which is linear and leans on `Job.__eq__`. | performance | read (profile) | no |
+
 ### S-list — system-specific code (inventory in progress)
 
 | Where | What | Proposed |
 |---|---|---|
 | `aux_funcs.py:141` | `system == "kestrel"` node-name regex (HPE Cray xname) | generic SLURM hostlist parser; drop `system` key |
-| `partition.py:213` | rack = first 5 chars of node name | from `topology.conf` or config (check usage first) |
+| `partition.py:213` | rack = first 5 chars of node name; used as the switch unit for the same-rack wait in all three schedulers (MS1) | leaf switches from `topology.conf`, or a config mapping; only for jobs that request `--switches` |
+| `job_queue.py:491-495` | ARCHER2: every job in QOS `short` without a reservation is put in reservation `shortqos` (applies to any system with a QOS named `short`; none on Kestrel) | config (QOS → reservation map) or plug-in |
 | `data_reader.py:189` | any reservation with "repair" in its name is impromptu | config only (`impromptu_reservation_names`, or a pattern) |
 | `data_reader.py` (≈400–470, 983–1100), `controller.py:2121` | HPE/ARCHER2 sliding reservations | plug-in or remove (decide after inventory) |
 | `configs/hpe_configs/` | 11 ARCHER2 configs | depends on the row above; also see data-policy |
@@ -288,10 +380,7 @@ Noted while reading `_sched_main`, `_sched_reservations` and
   saw no running job on a down node, so these are probably swap artifacts,
   or come from the simulator's merging/rewriting of down schedules
   (`data_reader.py:1001-1039`). To explain.
-- Main-loop timing (`controller.py:680-760`): `next_bf_sleep` is assigned
-  only inside the `bf` branch, and `small_sched_waiting_time` overrides
-  `min(...)`. The harness saw no time reversal in the baseline, but the logic
-  deserves a careful read in 3a.
+- ~~Main-loop timing~~: resolved in 3a.1 (no defect).
 - `_print_stats` rate-limits by hour-of-day (`self.time.hour`), so a time
   jump of exactly N days skips a print; cosmetic.
 - Per-step I/O: `\r` status print, sreport log line, power CSV `flush()`.
