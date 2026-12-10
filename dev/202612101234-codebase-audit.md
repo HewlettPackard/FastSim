@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** In progress — phases 1–2 done; phase 3a in progress (3a.1–3a.3 done)
+- **Status:** In progress — phases 1–2 done; phase 3a in progress (3a.1–3a.4 done)
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -173,7 +173,9 @@ at the end is ignored.
   (≈0 nodes running, 0 idle), then crashes (C2). Options for the fix phase:
   dump reservation flags/users/accounts (`scontrol show res` or `sacctmgr
   show reservation`), or a config list of reservations to ignore or treat
-  as non-exclusive. This needs a maintainer decision.
+  as non-exclusive. **Decision (maintainer, 2026-12-10): Option A**: extend
+  the dump collection to capture reservation flags, users and accounts, and
+  model them; no ignore list.
 - Also: the filter uses `sim_start`, but with `initialize: True` the sim
   starts earlier (earliest submit − 1 min), so reservations ending between
   the two are dropped too.
@@ -403,6 +405,62 @@ early (`break` at `:2025`), which delays every other due unreservation.
 - At the end, nothing is left in `queue`, reservation queues, `waiting_dependency`, `qos_submit_held` or `jobs_to_cancel`.
 - No job is ever cancelled.
 - No QOS or association counter ever goes negative.
+
+### 3a.4 `job_queue.py` (Queue, QOS/AssocLimit, Job, Dependency)
+
+None of the QOS-hold release, cancellation or dependency-failure paths run in
+the baseline. They were reproduced directly with the real classes and a
+minimal stand-in partition (scratchpad `jq_repro.py`).
+
+#### R6 — `ignore_in_eval` is set on almost every job under pandas 3 (`wrong-result`, confirmed)
+
+In the baseline, `ignore_in_eval` is True for **39,603 of 39,620** output rows
+(at `Job` construction only 717 are flagged; after `Queue` init, 39,566 of
+39,582). Root cause, traced:
+1. The supplementary-reservation merge (`data_reader.py:868-875`) leaves
+   `ReservationArg = NaN` for jobs not in the supplementary file.
+2. `df_jobs['ReservationArg'].where(pd.notna(...), None)` (`:879`) is meant
+   to turn NaN into None. Under pandas 3 the column is the new `str` dtype,
+   and `where(..., None)` yields NaN again. Under pandas 2 (`object` dtype)
+   it yields None.
+3. `_clean_reservations` (`job_queue.py:490`) tests `if not job.reservation`,
+   and NaN is truthy. So NaN is treated as an unknown reservation name: the
+   job's reservation is blanked (harmless) and `ignore_in_eval = True` is set.
+   The log line shows it: "… ignoring reservations for {nan} jobs" (that
+   message's `format` call is also broken).
+
+Effects:
+- The output column is wrong.
+- `print_sim_result` (`main.py:132`) drops ignored jobs, so the end-of-run
+  summary is computed over almost nothing.
+- The output depends on the pandas version, and `requirements.txt` pins
+  nothing. Results pickles from a pandas 2 and a pandas 3 environment differ in
+  this column, which undermines the portability work in #12.
+- Scheduling is unaffected: the reservation is `""` either way.
+
+Fix: normalise missing values explicitly (`astype(object)` before `where`, or
+map with `pd.isna`), make `_clean_reservations` treat non-strings as "no
+reservation", and pin or test the pandas major version. Changes output: yes
+(`ignore_in_eval` column and the summary), not the schedule.
+
+| ID | Finding | Category | Evidence | Output change |
+|---|---|---|---|---|
+| Q1 | **QOS submit-hold release is newest-first.** `qos_submit_held[qos]` is appended in submit order, but `_check_qos_holds` iterates `reversed(...)` (`:401`), so when one slot frees, the most recently held job is released. The comment says users "resubmit in order of original submission". Reproduced: holds h0, h1, h2; free one slot; h2 is released. | wrong-result | confirmed (repro) | yes, when submit holds occur |
+| Q2 | **A dependency on a cancelled job is never satisfied.** `can_release` only accepts COMPLETED (or RUNNING for `after`), so an `afterany` child of a CANCELLED parent waits forever (reproduced). SLURM satisfies `afterany` on any termination. `run_sim` stops when `all_jobs`, `queue` and `running_jobs` are empty, ignoring `waiting_dependency`, reservation queues and `qos_submit_held`, so such children **vanish silently** from the output. The same happens to children of jobs dropped at submit for a zero association quota (`:275-292`), and those dropped jobs are themselves absent from the output, with only a log line. Not triggered in the baseline (no cancellations, nothing left in any queue at the end). | wrong-result | confirmed (repro) | yes, when triggered |
+| Q3 | **Job-count limits stop holding if a counter goes negative.** `hold_job_grp`/`hold_job_usr`/`AssocLimit.hold_job` test `not remaining` (`:774`, `:792`, `:802`, `:937`, and the submit variants), which is False at −1. Reproduced: `GrpJobs` quota at −1 → `hold_job` returns False. Latent: the baseline probe never saw a negative counter, but R3-style accounting errors or initial-state jobs could cause one. Node limits use `>` and are fine. Fix: `<= 0`. | wrong-result | confirmed (repro), latent | no (baseline) |
+| Q4 | `raise NotImplemetedError(...)` (`:542`) is misspelled, so the OR-dependency (`?`) array-expansion path raises `NameError` instead. | crash | confirmed | no |
+| Q5 | `Queue.step`'s early-return path (no new submissions this step, `:254-260`) doesn't re-sort reservation queues after dependency or QOS releases. It re-sorts the main queue only if its length changed, so a release and a cancellation in the same step leave the released job unsorted at the end of the list, which means highest priority. | wrong-result | read | yes, rare |
+| Q6 | The queue is re-sorted only when its length changes, so between sorts the order uses stale age and fairshare values. In a busy trace (a submit every ~6 s) this is small. | fidelity-divergence | read | yes, small |
+| Q7 | Only the **partition** QOS's limits are enforced (`job.partition_qos`); the job's own QOS is used only for priority. SLURM enforces both (partition QOS taking precedence). The `QOS` docstring says the opposite. On this system the job QOSes only set `MaxSubmit`/`MaxSubmitPU` = 20,000, so this is non-binding here. | fidelity-divergence | read | no (this site) |
+| Q8 | A job released from a submit hold has `submit` reset to the release time (`submit_job(time)`), while `max_switch_wait_time` keeps the original. Output `submit`, and any wait computed from it, understates waits for held jobs. `print_sim_result` compares sim `end - submit` against data `… - true_submit`. Phase 3c: check post-processing. | inconsistency | read | yes (metrics) |
+| Q9 | `singleton` checks only `running_jobs + queue`. It ignores same-name jobs in reservation queues, `waiting_dependency` and `qos_submit_held`. No singletons in the baseline. | wrong-result | read | yes, when triggered |
+| Q10 | `--begin`, `--nodelist` and `--exclude` are parsed but not enforced; such jobs are only flagged `ignore_in_eval`. `afterok`/`afternotok` are treated as `afterany`, and `+time` offsets are ignored. All documented in comments. | fidelity-divergence | read | — |
+| Q11 | Hygiene: `ignore_in_eval` can hold `None` or a non-bool (17 rows are `None`); `Dependency.submitted_relevant`/`finished_relevant` are unused; the comment says `after` "waits until the job is submitted" (SLURM: until it starts); duplicate JobIDs are resolved silently (TODO at `:183`); the `_clean_reservations` message format is broken. | hygiene | read | no |
+| Q12 | Performance: `Queue.__init__` builds jobs with `iterrows` (part of the 11% init cost); queue removals and membership tests are linear `list` operations (`Job.__eq__` called 79.6M times). | performance | read (profile) | no |
+
+`Job.end_job` and `start_job`, and the QOS start/end/submit/cancel counters,
+are otherwise symmetric. The only leak found is R3 (`job.nodes` changing
+between start and end).
 
 ### S-list — system-specific code (inventory in progress)
 
