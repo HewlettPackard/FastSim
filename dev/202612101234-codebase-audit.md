@@ -257,11 +257,49 @@ logged step (read; to reproduce).
 
 Both are already in public history; to be triaged.
 
-## Open questions / next
+## Open leads (not yet findings)
 
-- Phase 1 coverage and profile results (runs in progress).
-- Runtime harness results: node exclusivity, power/QOS bookkeeping (from
-  reading the code, the shrink path in `_check_down_nodes` decrements
-  `job.nodes` after the QOS and power accounting for the start, so
-  `job_ended` and `_end_job` release one node fewer than was taken; expected
-  to show as leaks).
+Noted while reading `_sched_main`, `_sched_reservations` and
+`_check_down_nodes`; to be resolved in phases 3–4:
+
+- **Cancelled jobs are absent from the results.** All 39,620 rows are
+  `COMPLETED`. `job_history` is appended only in `_end_job`, so jobs
+  cancelled in the queue never reach the output. Check whether README
+  "Output Format" implies otherwise, and whether the data cleaning drops
+  them earlier anyway (coverage shows `Queue.cancel_job` never ran).
+- **Early cancellation** (`controller.py:1069`, `:1193`): a job with any
+  recorded cancel time is cancelled as soon as it could start, even if its
+  real cancel time is later. A comment by a previous maintainer questions
+  this (queues would be shorter than reality). Phase 4 item.
+- **Partition-failed node withholding** in `_sched_main`: when a job can't
+  start, all nodes of its partition are withheld from lower-priority jobs
+  in overlapping partitions. I believe this matches SLURM's
+  `fail_by_part`/`avail_node_bitmap` logic; to verify in phase 4.
+- **Rack as switch proxy**: `max_switch_nodes`/`max_switch_wait` group
+  nodes by `node.rack` (first 5 chars of the name, an HPE Cray cabinet).
+  SLURM's `--switches` uses `topology.conf` leaf switches. Fidelity and
+  system-specific.
+- `_sched_reservations` keeps iterating with `continue` once `sched_depth`
+  is exhausted (a commented-out `break` is noted as such); performance only.
+- `_find_replacement_node` checks `running_job is None`, partition, and
+  interval, but not `node.free` or planned (backfill-reserved) status.
+- Post-hoc event checks flagged 1 job "running on a DOWN node" and 6
+  "starting on a DRAIN node" against the raw events. The runtime harness
+  saw no running job on a down node, so these are probably swap artifacts,
+  or come from the simulator's merging/rewriting of down schedules
+  (`data_reader.py:1001-1039`). To explain.
+- Main-loop timing (`controller.py:680-760`): `next_bf_sleep` is assigned
+  only inside the `bf` branch, and `small_sched_waiting_time` overrides
+  `min(...)`. The harness saw no time reversal in the baseline, but the logic
+  deserves a careful read in 3a.
+- `_print_stats` rate-limits by hour-of-day (`self.time.hour`), so a time
+  jump of exactly N days skips a print; cosmetic.
+- Per-step I/O: `\r` status print, sreport log line, power CSV `flush()`.
+
+## Next
+
+- Phase 3a: line-by-line review of `controller`, `job_queue`, `partition`,
+  `fairshare`, `priority_sorters`, starting with the main loop and backfill
+  (31% of runtime, 300-line `_get_backfill_jobs`).
+- Audit tools live in the session scratchpad (`audit/check_invariants.py`,
+  `audit/run_with_invariants.py`). Plan: promote them to `scripts/` (see #14).
