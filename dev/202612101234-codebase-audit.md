@@ -44,12 +44,12 @@ fix changes simulator output, and a proposed fix.
   `results/baseline_5808717.pkl` (master 5808717).
 - `.venv/bin/python` (3.12.2), pandas 3.0.3, numpy 2.5.1, coverage 7.18.0
   (installed into the venv for the audit only; not in requirements.txt).
-- Audit tools (scratch, not committed yet):
-  - `check_invariants.py`: post-hoc checks on a results pickle plus the
+- Audit tools (in `scripts/`, committed on the audit branch):
+  - `scripts/check_invariants.py`: post-hoc checks on a results pickle plus the
     dumps. Self-contained (no `scheduler/` import). Includes a generic
     SLURM hostlist expander (any prefix, any number of `[]` groups) as a
     prototype for replacing the `system: kestrel` parser.
-  - `run_with_invariants.py`: runs the simulator with `Controller._step`
+  - `scripts/run_with_invariants.py`: runs the simulator with `Controller._step`
     monkeypatched to check invariants after every step (no changes to
     `scheduler/`).
 
@@ -301,5 +301,6 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 - Phase 3a: line-by-line review of `controller`, `job_queue`, `partition`,
   `fairshare`, `priority_sorters`, starting with the main loop and backfill
   (31% of runtime, 300-line `_get_backfill_jobs`).
-- Audit tools live in the session scratchpad (`audit/check_invariants.py`,
-  `audit/run_with_invariants.py`). Plan: promote them to `scripts/` (see #14).
+- The audit tools are in `scripts/` and ship in the audit PR together with
+  this note (decided 2026-12-10, instead of a separate PR, so they don't live
+  only in a session scratchpad). Usage and caveats are in their docstrings.
