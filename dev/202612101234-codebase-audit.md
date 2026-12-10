@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** In progress — phases 1–2 done; phase 3a in progress (3a.1–3a.4 done; 3a.5 partly written)
+- **Status:** In progress — phases 1–2 done; phase 3a done; phase 3b next
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -462,11 +462,10 @@ reservation", and pin or test the pandas major version. Changes output: yes
 are otherwise symmetric. The only leak found is R3 (`job.nodes` changing
 between start and end).
 
-### 3a.5 `partition.py`, `fairshare.py`, `priority_sorters.py` (in progress)
+### 3a.5 `partition.py`, `fairshare.py`, `priority_sorters.py`
 
-Read in full. The confirmed items are written up below; the rest are reading
-notes still to be finalised (and some to be checked against SLURM in phase 4).
-R4 (fairshare ties) is under Findings.
+Read in full. C3, R5 and P1 are written up in detail below and the rest are
+in the table. R4 (fairshare ties) is under Findings.
 
 #### C3 — Power-aware priority cannot be enabled (`crash`, confirmed)
 
@@ -507,25 +506,42 @@ matches `max_switch_nodes`, but is a separate literal). SLURM's size factor is
   literal 256.
 - Changes output: yes.
 
-Reading notes (to finalise):
-- priority: ties go to `(priority, wait, uniq_id)` ascending, popped from the
-  end, so equal-priority, equal-age jobs (e.g. array elements) run in hash
-  order. SLURM breaks ties by job ID. Phase 4 verify. Partition and QOS
-  factors are normalised by the max in `data_reader` (OK). Age uses
-  `launch_time`, i.e. eligibility (OK). `PriorityFlags=MAX_TRES` is not
-  modelled. Performance: 13.2M per-job factor sums per sort (cache per sort).
-- fairshare: decay `(1 - ln2/T)^Δt` and usage `nodes·Δt·decay^Δt` match
-  SLURM's `priority_multifactor`. No double counting at job finish (checked).
-  Initial usage is 0 for everyone (TODO: historical usage), so fairshare is
-  uninformed at sim start (fidelity; data-limited). Usage is in node-seconds,
-  not TRES billing (`MAX_TRES`, `TRESBillingWeights`): fidelity, phase 4.
-  Ties between accounts are not handled (documented NOTE). `_load_tree_slurm`
-  uses `iterrows` (init cost).
-- partition: rack = `nid[:5]` (S-list, MS1). `Partition.add_node` re-sorts
-  the partition's node list on every add (O(n² log n) init; performance).
-  `Node.bf_free_blocks_start` is unused (hygiene). `node.free` mixes "busy"
-  and "reserved", and stays False after a job ends on a reserved node; it's
-  used only for stats (planned/idle counts), not scheduling.
+#### P1 — Equal-priority jobs start in hash order, not job-ID order (`fidelity-divergence`, confirmed by data)
+
+`sort` orders the queue by `(priority, wait, uniq_id)` ascending and
+schedulers pop from the end (`priority_sorters.py:160-178`). `uniq_id` is a
+blake2b hash of `jid|submit` (`job_queue.py:1016`), chosen for determinism,
+so among jobs with identical priority and wait the order is effectively
+random. Array elements and batches of identical jobs are exactly that case.
+SLURM breaks priority ties by job ID (lower first; phase 4: confirm in
+`sort_job_queue2`). Measured on the baseline, grouping jobs whose priority
+inputs and request are identical (same submit, user, account, partition,
+QOS, nodes, `launch_time`, time limit): 3,724 groups holding 36,555 jobs.
+Over pairs within a group that started at different times:
+- **real** starts (`true_job_start`): 81 of 1,393,732 pairs start out of
+  job-ID order (0.006%);
+- **simulated** starts: 833,244 of 1,688,697 pairs (49.3%), i.e. no
+  relation to job ID; 2,376 of the 3,724 groups have at least one inversion.
+
+Effect: which element of an array or batch runs first is random, so per-job
+waits, and anything matched job-by-job to the trace, differ from reality. Fix: tie-break on numeric job ID (raw ID, then array task
+index), keeping `uniq_id` last for determinism. Changes output: yes.
+
+| ID | Finding | Category | Evidence | Output change |
+|---|---|---|---|---|
+| P2 | `PriorityFlags` (`MAX_TRES` here) isn't modelled, and the multifactor sum stays a float where SLURM truncates to an integer (so SLURM has more ties, which P1's tie-break then decides). Partition and QOS factors are normalised by the maximum in `data_reader` and age runs from `launch_time` (eligibility), which both match SLURM. Phase 4: check each flag this site sets. | fidelity-divergence | read | yes, small |
+| P3 | Each sort evaluates every factor function for every job (`sum([...])` per key; 13.2M factor calls per run). Fairshare, partition and QOS factors are constant within a sort and could be cached per association/partition/QOS. | performance | read (profile) | no |
+| F1 | **Fairshare starts with zero usage for everyone** (`fairshare.py:730`, TODO). In the first days of a window every user ranks only by recent sim usage, and combined with R4 the factor at start is an arbitrary spread from 0 to 1. The trace has jobs that ran before `sim_start`, so initial usage could be seeded from them with decay, or the run could include a warm-up period that is excluded from metrics. | fidelity-divergence | read | yes |
+| F2 | **The tree counts 4,314 user associations; only 187 user-account pairs run jobs in this window.** The factor is `1 - rank / tot_num_assocs`. The `excess_usr_assocs` workaround for assocs dumped with deleted ones is commented out (`:694-703`, "should be handled in data_reader"), and the config sets `approx_excess_assocs: 0`. SLURM also counts inactive but existing associations, so a large count is not wrong in itself; deleted ones are. 3b: check whether the dump script uses `withdeleted` and whether `data_reader` filters. | fidelity-divergence | confirmed (counts) | yes, if deleted assocs are included |
+| F3 | Usage is node-seconds (`job.nodes * Δt`). SLURM charges TRES billing (`TRESBillingWeights`, `MAX_TRES`), which differs from node-seconds for GPU and big-memory nodes. The simulator models whole nodes only. No `shared` partition jobs appear in the baseline output (3b: where they are dropped, and how much load that removes). | fidelity-divergence | read | yes |
+| F4 | Tie detection compares each user's LevelFS with the **last leaf visited anywhere** in the traversal (`:544`), so a user can tie with a user in a different account. Siblings with equal LevelFS are ordered by name, descending (`:592`). Account ties aren't merged (documented NOTE). Phase 4: compare with `fair_tree.c`. | fidelity-divergence | read | yes, small |
+| F5 | The periodic usage update for running jobs doesn't cap at `endlimit`, but the update at job finish does (`:441` vs `:478`). 1,081 baseline jobs run past their `endlimit` (trace overruns, ≤ 46 s), so the overrun is counted only if a periodic calc falls inside it. | inconsistency | confirmed (count) | negligible |
+| F6 | Hygiene: `excess_usr_assocs` is accepted but unused; `decay_constant_this_traversal` is unused; `update_shares` is never called and, if used, wouldn't set `new_child_usage`, which leaves LevelFS stale. The decay `(1 - ln2/T)^Δt` and usage `nodes·Δt·decay^Δt` match `priority_multifactor.c`, with no double counting at job finish (checked). | hygiene | read | no |
+| F7 | `_load_tree_slurm` filters the whole assoc DataFrame per account with `iterrows` (accounts × rows; part of init cost). | performance | read (profile) | no |
+| PT1 | Rack = `nid[:5]` (`partition.py:213`), used as the switch unit. See MS1 and the S-list. | system-specific | read | — |
+| PT2 | `Partition.add_node` re-sorts the partition's node list on every add (`:203`; O(n² log n) at init; the comment already asks whether a sort is needed). | performance | read | no |
+| PT3 | `Node.bf_free_blocks_start` is unused, and the `interval_times` comment describes an abandoned design. | hygiene | read | no |
+| PT4 | **`node.free` lead resolved, not a defect.** `free` means "up, unreserved and idle", and the setters keep that consistent. A node going down never has a running job, because `_check_down_nodes` swaps or ends the job before `set_down` (`controller.py:1929`), so `set_up` setting `free = True` is safe. `free` drives only the idle/planned counts in the status line, the sreport log and the hourly table, never scheduling; idle reserved nodes are reported in their own column. | — | read | — |
 
 ### S-list — system-specific code (inventory in progress)
 
@@ -534,6 +550,7 @@ Reading notes (to finalise):
 | `aux_funcs.py:141` | `system == "kestrel"` node-name regex (HPE Cray xname) | generic SLURM hostlist parser; drop `system` key |
 | `partition.py:213` | rack = first 5 chars of node name; used as the switch unit for the same-rack wait in all three schedulers (MS1) | leaf switches from `topology.conf`, or a config mapping; only for jobs that request `--switches` |
 | `job_queue.py:491-495` | ARCHER2: every job in QOS `short` without a reservation is put in reservation `shortqos` (applies to any system with a QOS named `short`; none on Kestrel) | config (QOS → reservation map) or plug-in |
+| `priority_sorters.py:206` | job-size factor capped at a literal 256 nodes (R5) | remove; use `nodes / total_nodes` or the configured SLURM variant |
 | `data_reader.py:189` | any reservation with "repair" in its name is impromptu | config only (`impromptu_reservation_names`, or a pattern) |
 | `data_reader.py` (≈400–470, 983–1100), `controller.py:2121` | HPE/ARCHER2 sliding reservations | plug-in or remove (decide after inventory) |
 | `configs/hpe_configs/` | 11 ARCHER2 configs | depends on the row above; also see data-policy |
@@ -583,12 +600,12 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 
 ## Next
 
-- Finish 3a.5: finalise the reading notes above into findings (category,
-  evidence, output change), then report group 5 to the maintainer. Then
-  phase 3b (`data_reader`, `config`, configs, README). Open 3b checks noted
+- Phase 3b (`data_reader`, `config`, configs, README). Open 3b checks noted
   above: where cancelled jobs are dropped; whether overlapping down events
-  survive cleaning (ND3); the R6 root cause at `data_reader.py:868-879`; and
-  the `initialize` start time vs the `sim_start` filters.
+  survive cleaning (ND3); the R6 root cause at `data_reader.py:868-879`; the
+  `initialize` start time vs the `sim_start` filters; where `shared`
+  partition jobs are dropped (F3); whether deleted associations reach the
+  fairshare tree (F2).
 - Phase 3c checks noted above: post-processing merging of `resub_*` rows
   (ND1); which submit time the metrics use (Q8); C1 in serve mode.
 - Maintainer decisions so far: R1 → Option A (dump reservation
