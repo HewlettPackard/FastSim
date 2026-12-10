@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** In progress — phases 1–2 done; phase 3a in progress (3a.1–3a.2 done)
+- **Status:** In progress — phases 1–2 done; phase 3a in progress (3a.1–3a.3 done)
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -163,7 +163,24 @@ longer windows the effect is smaller but systematic: anything still active
 at the end is ignored.
 
 - Fix: keep reservations that overlap the window
-  (`END_TIME >= sim_start & START_TIME <= sim_end`).
+  (`END_TIME >= sim_start & START_TIME <= sim_end`). **The filter fix alone
+  is not enough** (phase 3a.3). One dumped reservation spans 2,314 nodes,
+  nearly the whole machine, for most of a year, and the trace's submit lines
+  request it by name ~16k times. It must have been a flex/overlap-style
+  reservation, but the dumps (`sinfo_resv`, `sreport_resv`) carry no flags,
+  users or accounts, so the simulator treats it as exclusive. With only the
+  filter fixed, the sim reserves the whole machine for the whole window
+  (≈0 nodes running, 0 idle), then crashes (C2). Options for the fix phase:
+  dump reservation flags/users/accounts (`scontrol show res` or `sacctmgr
+  show reservation`), or a config list of reservations to ignore or treat
+  as non-exclusive. This needs a maintainer decision.
+- Also: the filter uses `sim_start`, but with `initialize: True` the sim
+  starts earlier (earliest submit − 1 min), so reservations ending between
+  the two are dropped too.
+- Measured with the filter fixed and the machine-wide reservation excluded
+  (scratch copy, invariant harness): 31 reservations become active; mean wait
+  5.14 → 5.81 h, median 0.65 → 0.79 h, p95 34.5 → 39.4 h; no node held twice;
+  no job started on a node held by another reservation.
 - Changes output: yes, substantially for short windows.
 
 ### R2 — Reservation jobs fall back to general nodes while the reservation is active, ignoring partition (`wrong-result`, confirmed)
@@ -190,6 +207,10 @@ dropped it, so it had no nodes of its own, and the jobs ran on general nodes.
 nodes. Under the code's stated intent they would have run only on the
 reservation's nodes.
 
+- The reservation's **own** nodes aren't partition-filtered either. In the
+  R1-fixed run, reservation jobs held nodes outside their partition for
+  117,748 node-steps. SLURM requires nodes to be in both the partition and
+  the reservation.
 - Fix: flip the condition (`< self.time`) and filter candidates by
   `job.partition.name in node.partition_names`. Also decide (phase 4) whether
   SLURM ever lets a job with an ended reservation run at all: SLURM normally
@@ -223,6 +244,10 @@ energy). The fairshare usage update does **not** double-count (phase 3a:
 `job_finish_usage_update` uses `min(endlimit, now) - max(last_calc, start)`,
 which is time-based, not `runtime`-based). The 27 `end - start != runtime`
 rows in the output are probably these jobs.
+
+Reproduced in the R1-fixed run: `p_half` (4 users, deltas −1 to −9) and
+`p_long` (1 user) per-user node quota not restored; power drift from
+2024-09-03 17:52.
 
 - Fix: release QOS quota and power for the removed node at shrink time
   (`partition_qos` per-node release; `power_usage -= true_node_power`), and
@@ -332,6 +357,53 @@ Probe on the baseline:
 | B8 | Per job, `sorted(free_blocks.items())` plus a partition filter over every node of every interval (`:1519`, `:1565-1572`); `_prep_bf_map` walks every node every cycle (13% of runtime). Proposal: keep intervals sorted, and cache node sets per partition. | performance | read (profile) | no |
 | B9 | `_backfill` removes started jobs with `list.remove` (`:1456`), which is linear and leans on `Job.__eq__`. | performance | read (profile) | no |
 
+### 3a.3 Rest of `controller.py`: reservations, node-down handling, `_end_job`, init
+
+Exercised with the R1 filter fixed in a scratch copy, which runs the
+reservation code the baseline never reaches. Two runs: (a) all overlapping
+reservations, which crashed (C2); (b) excluding the machine-wide reservation,
+which completed (181,549 steps, every step checked).
+
+#### C2 — Overlapping reservations on a node crash the sim (`crash`, confirmed)
+
+Run (a) died after 120,388 steps in `_handle_overlap` (`controller.py:2095`):
+`schedule[1] < node.unreserved_time` raised `TypeError` (Timestamp vs None).
+Mechanism (read): when a node is already reserved and a new reservation on
+it ends at or after the current one, `_handle_overlap` returns True and the
+node is appended to `reserved_nodes` a **second** time. The list is ordered
+by `unreserved_time`, which is mutable, so the order breaks. After one copy
+unreserves the node (`unreserved_time = None`), the stale copy is still in
+the list, and the next overlap check compares against None. The "open-ended
+marker" drop in `_process_unreservations` (`:2017`) handles a stale copy
+only when it reaches the end of the list. Related: a stale copy at the end
+of the list whose key has moved later makes `_process_unreservations` stop
+early (`break` at `:2025`), which delays every other due unreservation.
+- Fix: keep `reserved_nodes` a heap of `(end, nid)` entries with lazy
+  deletion (or a set plus a heap), never mutate a key in place, and handle
+  nested and overlapping reservations explicitly.
+- Changes output: no for the baseline (code unreached); yes once R1 is fixed.
+
+| ID | Finding | Category | Evidence | Output change |
+|---|---|---|---|---|
+| RS1 | On the first job that can't start, `_sched_reservations` adds `i_job` (the untested remainder) to the shared `num_sched_test_step` (`:1095`). This uses up the main scheduler's depth for jobs that were never tested. | inconsistency | read | yes (with reservation jobs) |
+| RS2 | Once `sched_depth` is used up, `_sched_reservations` keeps looping with `continue` (`:1026`). | performance | read | no |
+| RS3 | `_check_reservations` clears `bf_queue` twice (`:2000`, `:2008`). | hygiene | read | no |
+| RS4 | In run (b), jobs that started before a reservation kept running on its nodes for 518 node-steps. This is expected for impromptu (IGNORE_JOBS-style) reservations, but can also come from B1 or from trace overruns past `endlimit`. Not a violation by itself; to break down by cause if needed. | — | confirmed (count) | — |
+| ND1 | Node-down model: SLURM kills or requeues a job whose node fails. The sim instead swaps in a free node, shrinks the job, or terminates it and respawns the remainder as `resub_*`. This is a deliberate design (comment at `:1808-1832`: jobs don't run on their historical nodes, so historical failures shouldn't kill them). It is a research decision, but it means one real job can produce several output rows (38 `resub_*` in the baseline, 486 with the rack wait off). Phase 3c: check that post-processing merges them. | fidelity-divergence | read | — |
+| ND2 | The `resub_*` job's time limit is set to the true remaining **runtime** (`reqtime=remaining_time`, `:1896`), so it has perfect knowledge of its runtime and backfills more easily than the original. | fidelity-divergence | read | yes, small |
+| ND3 | A down event for a node that is already down is moved to start at `up_time` with its full duration (`:1841`), which lengthens total down time by the overlap. Whether overlaps survive data cleaning is a 3b check. | wrong-result | read | yes, small |
+| ND4 | `_find_replacement_node` doesn't check backfill plans. **Lead resolved, not a defect:** plans exist only in the backfill snapshot, and the main scheduler ignores them in the same way. It also ignores racks (MS2). | — | read | — |
+| I1 | `Controller.__init__` installs a SIGINT handler as a side effect, which affects library and serve-mode use (serve mode installs its own afterwards). | hygiene | read | no |
+| I2 | The `power_usage` docstring says it is used only for terminal output, but it is written to the power CSV every step and is the quantity power experiments read (and R3 corrupts it). | hygiene | read | no |
+| I3 | `resv_end_times` is a plain dict indexed by reservation name in `_sched_reservations` (`:1004`). This is safe only because `_clean_reservations` blanks out unknown names. Fragile. | hygiene | read | no |
+
+**Queue accounting** (end-of-run probe on the baseline, output identical):
+- 39,582 jobs are in `Queue` at init.
+- All of them complete; with the 38 `resub_*` splinters that makes 39,620 rows.
+- At the end, nothing is left in `queue`, reservation queues, `waiting_dependency`, `qos_submit_held` or `jobs_to_cancel`.
+- No job is ever cancelled.
+- No QOS or association counter ever goes negative.
+
 ### S-list — system-specific code (inventory in progress)
 
 | Where | What | Proposed |
@@ -356,11 +428,12 @@ Both are already in public history; to be triaged.
 Noted while reading `_sched_main`, `_sched_reservations` and
 `_check_down_nodes`; to be resolved in phases 3–4:
 
-- **Cancelled jobs are absent from the results.** All 39,620 rows are
-  `COMPLETED`. `job_history` is appended only in `_end_job`, so jobs
-  cancelled in the queue never reach the output. Check whether README
-  "Output Format" implies otherwise, and whether the data cleaning drops
-  them earlier anyway (coverage shows `Queue.cancel_job` never ran).
+- **Cancelled jobs are absent from the results.** Partly resolved (3a.3):
+  no job in this window ever carries a cancel time into the simulator
+  (`jobs_to_cancel` is never populated), so data cleaning must drop them or
+  null `Cancelled` (3b: find where). Still true by construction:
+  `job_history` is appended only in `_end_job`, so if cancellations did
+  happen, those jobs would never reach the output.
 - **Early cancellation** (`controller.py:1069`, `:1193`): a job with any
   recorded cancel time is cancelled as soon as it could start, even if its
   real cancel time is later. A comment by a previous maintainer questions
@@ -373,10 +446,8 @@ Noted while reading `_sched_main`, `_sched_reservations` and
   nodes by `node.rack` (first 5 chars of the name, an HPE Cray cabinet).
   SLURM's `--switches` uses `topology.conf` leaf switches. Fidelity and
   system-specific.
-- `_sched_reservations` keeps iterating with `continue` once `sched_depth`
-  is exhausted (a commented-out `break` is noted as such); performance only.
-- `_find_replacement_node` checks `running_job is None`, partition, and
-  interval, but not `node.free` or planned (backfill-reserved) status.
+- ~~`_sched_reservations` keeps iterating~~: RS2.
+- ~~`_find_replacement_node` planned status~~: ND4, not a defect.
 - Post-hoc event checks flagged 1 job "running on a DOWN node" and 6
   "starting on a DRAIN node" against the raw events. The runtime harness
   saw no running job on a down node, so these are probably swap artifacts,
