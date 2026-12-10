@@ -73,6 +73,9 @@ development record is searchable locally by anyone with a clone.
 - **Both** — substantial work usually gets an issue for the plan and a dev
   note for the full story. Cross-reference them: the note cites the issue
   number; the issue or PR names the note's file.
+- **Dev notes ship with the work.** Write the note while doing the work and
+  commit it in the same PR as the change it documents; don't open a separate
+  issue or PR just for a dev note.
 - Both are public: describe results in aggregate and never include user or
   account names or internal reservation names (CONTRIBUTING.md §5).
 
