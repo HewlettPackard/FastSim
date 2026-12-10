@@ -4,8 +4,10 @@ Used as the regression check for refactors: FastSim is deterministic, so two
 runs of the same config at different commits must produce identical job
 histories (see CONTRIBUTING.md section 4 and dev/202607062252-determinism-check.md).
 
-Raw pickle bytes are NOT comparable across processes, so values are
-canonicalized before comparison:
+Current results hold only plain values (see README "Output Format"), but
+results written before issue #8 embed simulator objects, and raw pickle bytes
+are not guaranteed comparable across processes, so values are canonicalized
+before comparison:
 - sets/frozensets -> sorted tuples (set iteration order varies per process
   due to string hash randomization)
 - Job objects -> ("Job", jid) (object identity is process-specific)
@@ -24,8 +26,9 @@ import sys
 from pathlib import Path
 from types import MappingProxyType
 
-# Result pickles reference classes from scheduler/ (JobState, Dependency),
-# so it must be importable to unpickle them.
+# Results written before issue #8 embed classes from scheduler/ (JobState,
+# Dependency), so it must be importable to unpickle them. Current results are
+# plain values and load without it.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scheduler"))
 
 import pandas as pd

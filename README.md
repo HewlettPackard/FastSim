@@ -430,7 +430,24 @@ In offline mode, FastSim writes a pickle (Pandas DataFrame) containing the simul
 - `predicted_power`, `predicted_runtime`, `true_node_power`, etc. (if present)
 - `ignore_in_eval` (for jobs marked as not suitable for evaluation)
 
-Note: association objects are not serialized to the output table.
+Every value is a plain Python, NumPy, pandas or datetime value (or a list/tuple/dict of them), so a results pickle loads with pandas alone — no need for `scheduler/` on the path:
+
+```python
+import pandas as pd
+jobs = pd.read_pickle("results.pkl")
+```
+
+Representations of fields that are objects inside the simulator:
+
+| Column | Written as |
+|---|---|
+| `state` | `JobState` member name, e.g. `"COMPLETED"`, `"CANCELLED"` |
+| `dependency` | the dependency string as submitted, e.g. `"afterok:811795"`; missing (`NaN`) if the job had no recognized dependency |
+| `assigned_nodes` | sorted list of node IDs |
+| `partition`, `qos`, `partition_qos` | names |
+| `wait_history`, `node_timeline` | lists of `(timestamp string, value)` tuples |
+
+Association objects are not serialized. Results written before this format (issue #8) embedded simulator objects and still need `scheduler/` importable to load.
 
 ---
 
