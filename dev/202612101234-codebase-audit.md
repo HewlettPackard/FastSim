@@ -1,0 +1,267 @@
+# Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
+
+- **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
+- **Status:** In progress — phases 1–2 done; phase 3 next
+- **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
+
+## Background
+
+Most of FastSim was written before coding agents existed, and there is no
+test suite. The only correctness check so far has been "same output as the
+last baseline" (`scripts/compare_results.py`). That catches regressions but
+cannot tell us whether the baseline itself is right. This audit builds
+independent oracles and uses them to look for errors, inconsistencies,
+inefficiencies, and system-specific code.
+
+Ground rules agreed on #14:
+
+- **Audit first, then fix.** No fixes land during the audit. Afterwards,
+  behavior-preserving fixes go first (verified by a byte-identical baseline),
+  then each behavior-changing fix lands on its own, with its output delta
+  measured, so result changes stay attributable.
+- **Bugs vs. modeling divergences.** A bug is code that doesn't do what it
+  intends. A divergence is code that does what it intends but differs from
+  SLURM. Divergences are research decisions for the maintainers, not
+  automatic fixes.
+- **No system-specific code in `scheduler/`.** Preference order: make it
+  generic (e.g. parse standard SLURM syntax), then configuration, then a
+  plug-in. The plug-in design waits until the full inventory is known.
+
+### Finding categories
+
+`crash` · `wrong-result` · `fidelity-divergence` · `system-specific`
+(generic / config / plug-in / remove) · `inconsistency` · `performance` ·
+`hygiene` · `data-policy` (CONTRIBUTING §5)
+
+Each finding records where it is, the evidence (**confirmed** = observed in
+a run or reproduced; **read** = established by reading the code), whether a
+fix changes simulator output, and a proposed fix.
+
+## Setup and environment
+
+- Baseline: `configs/kestrel_baseline_conf.yaml` (local, gitignored),
+  sim window 2024-09-01 → 2024-09-04, 39,620 jobs; results
+  `results/baseline_5808717.pkl` (master 5808717).
+- `.venv/bin/python` (3.12.2), pandas 3.0.3, numpy 2.5.1, coverage 7.18.0
+  (installed into the venv for the audit only; not in requirements.txt).
+- Audit tools (scratch, not committed yet):
+  - `check_invariants.py`: post-hoc checks on a results pickle plus the
+    dumps. Self-contained (no `scheduler/` import). Includes a generic
+    SLURM hostlist expander (any prefix, any number of `[]` groups) as a
+    prototype for replacing the `system: kestrel` parser.
+  - `run_with_invariants.py`: runs the simulator with `Controller._step`
+    monkeypatched to check invariants after every step (no changes to
+    `scheduler/`).
+
+## Phase 2: invariant checks
+
+### Post-hoc checks on the baseline results
+
+Passed: unique `uniq_id`; every job has a start; `start >= submit`;
+`end >= start`; `endlimit == start + reqtime`; node counts match for
+unsplit jobs; no duplicate assigned nodes; `afterany` (593) and `afterok`
+(11) dependency children all start after their parent ends.
+
+Flagged, with investigation:
+
+- **Node double-booking (1,040 job pairs on 466 nodes): not provable from
+  the output.** When a node goes down under a running job,
+  `_check_down_nodes` swaps in a replacement node
+  (`controller.py:1855-1866`). `assigned_nodes` is then the final set, but
+  the job's interval spans the whole run, so the replacement looks as if it
+  had been held from the start. The output can't separate a real overlap
+  from a swap. The runtime harness checks exclusivity per step instead.
+- **Jobs run past their time limit (1,081 jobs, by 1–46 s): data, not a
+  bug.** All 1,081 have trace `runtime > reqtime`. Real SLURM lets jobs
+  overrun slightly (OverTimeLimit/KillWait), and the simulator replays the
+  trace runtime unclamped. Side effect worth noting: the planner treats the
+  node as free at `endlimit` (`interval_times[0] = job.endlimit`) while the
+  job actually holds it a few seconds longer.
+- **`end - start != runtime` (27 unsplit jobs).** Not yet explained; likely
+  single-node jobs terminated by a node-down event (`job.end` is set to the
+  down time but `job.runtime` is left unchanged). To confirm.
+- **Reservation jobs placed outside their partition (10 jobs, all in one
+  reservation).** Jobs with a reservation were placed on nodes not in their
+  partition. SLURM requires a job's nodes to be in both its partition and
+  its reservation. Phase 4 item; checking the reservation scheduler code.
+- **Reservation check: every job failed (39,612/39,612).** This was a bug
+  in my checker (it didn't apply the simulator's reservation filtering),
+  and investigating it led to finding R1 below.
+
+### Runtime harness on the baseline (174,869 steps, every step checked)
+
+Passed: no node is ever held by two running jobs (so the 1,040 post-hoc
+overlaps were all swap artifacts); time never goes backwards; no running
+job holds a DOWN node or a node marked free; `node.running_job` always
+agrees with the job holding the node; `running_jobs` stays sorted;
+`sum(job.nodes)` always equals the number of distinct held nodes.
+
+Failed: reservation jobs on nodes outside their partition (R2); power drift
+and QOS quota leak (R3). **Reservations ever active on any node: 0** (R1,
+confirmed from the simulator's own state).
+
+## Phase 1: profile
+
+cProfile of the baseline run (451 s under the profiler, about 3 min
+normally; read shares, not absolute times):
+
+| Area | Share | Notes |
+|---|---|---|
+| Backfill (`_backfill` → `_get_backfill_jobs`) | 31% | `_prep_bf_map` alone 13% |
+| Main-loop bookkeeping (`run_sim` self time + `controller.py:766-768`) | ~12% | rebuilds `planned_nodes`/`idle_nodes` over every node, every step (96M generator calls, 644M `Node.__hash__` calls). Used **only** for the per-step status print and sreport log line. |
+| Priority sort (`priority_sorters.py:147`) | 14% | 13.2M per-job priority evaluations via a sort-key lambda |
+| `Queue.step` | 16% | includes the priority sort |
+| Startup (`Controller.__init__`) | 11% | data cleaning 28 s, mostly pandas row-wise `apply`/`__getattr__` |
+| `Job.__eq__` (79.6M calls), `list.remove` (99k calls, 16 s) | — | linear membership/removal on job lists |
+
+## Phase 1: coverage
+
+`coverage run --source=scheduler` on the baseline (output byte-identical to
+`baseline_5808717.pkl`, as were the profiler and harness runs, so the
+instrumentation doesn't perturb results). Statement coverage: 56% overall
+(`controller` 80%, `job_queue` 77%, `data_reader` 56%, `priority_sorters`
+40%; `plotting`/`post_process` 0%, not run by the sim).
+
+**Code paths the baseline never executes**, so a "byte-identical baseline"
+says nothing about them:
+
+| Path | Where | Why unexercised |
+|---|---|---|
+| Reservation start/end processing | `controller.py:2013-2105` (`_process_unreservations`, `_process_due_reservations`, `_handle_overlap`), `partition.py:312-330` (`set_reserved`/`set_unreserved`) | R1 drops every reservation in this window |
+| Power-aware priority factor | `priority_sorters.py:229-350` (`_power_priority`, `_power_priority_re`, RE availability) | baseline config has power weight 0 |
+| QOS hold release | `job_queue.py:385` (`_check_qos_holds`) | no QOS submit holds in this window |
+| Job cancellation | `job_queue.py:453` (`Queue.cancel_job`), `:737` (`QOS.job_cancelled`) | no cancellations reached |
+| HPE sliding reservations | `controller.py:2121`, `data_reader.py:983` | disabled in config |
+| Non-Kestrel node-name parsing | `aux_funcs.py:141` default branch | Kestrel names only |
+
+Consequence for the fix phase: behavior-preserving changes touching these
+paths need a second baseline that exercises them (a longer window with
+reservations once R1 is fixed, and a power-weighted config), or targeted
+tests.
+
+Per step the loop also prints a status line with `\r` (about 10 MB of stdout
+for the 3-day run), writes an sreport log line, and flushes the power CSV.
+
+## Findings
+
+### R1 — Reservations active at sim end are dropped (`wrong-result`, confirmed by data)
+
+`data_reader.py:191-192`:
+
+```python
+# Filter reservations to remove those ending before the start date
+df_resv = df_resv[df_resv["END_TIME"].between(sim_start, sim_end)]
+```
+
+The comment states the intent (drop reservations that ended before the sim
+starts), but `between` also drops every reservation that ends **after**
+`sim_end`, including ones active throughout the window. In the 3-day
+baseline window, 35 reservations overlap the window and **all 35 are
+dropped** (2,320 distinct nodes). Most are long repair/testing reservations
+lasting months. So the baseline simulates with no reservations at all. In
+longer windows the effect is smaller but systematic: anything still active
+at the end is ignored.
+
+- Fix: keep reservations that overlap the window
+  (`END_TIME >= sim_start & START_TIME <= sim_end`).
+- Changes output: yes, substantially for short windows.
+
+### R2 — Reservation jobs fall back to general nodes while the reservation is active, ignoring partition (`wrong-result`, confirmed)
+
+`controller.py:1001-1009` (`_sched_reservations`):
+
+```python
+# If this reservation has ended, but we still need to schedule jobs,
+# allow the job to run on general population nodes.
+if self.resv_end_times[reservation] >= self.time:
+    free_nodes_ready_now += [... free_blocks[""] ...]
+```
+
+The condition is inverted relative to its comment: general-population nodes
+are added while the reservation is still **active** (`end >= now`). Neither
+list is filtered by the job's partition, so reservation jobs can land on any
+general node, including other partitions' nodes (`_sched_main` and
+`_find_replacement_node` do check `partition_names`).
+
+Evidence: in the baseline, the one reservation used by jobs (19 jobs) was
+active for the whole window (its record spans 2024-08-02 → 2024-10-01). R1
+dropped it, so it had no nodes of its own, and the jobs ran on general nodes.
+10 of them landed outside their partition, on `debug` nodes and on `shared`
+nodes. Under the code's stated intent they would have run only on the
+reservation's nodes.
+
+- Fix: flip the condition (`< self.time`) and filter candidates by
+  `job.partition.name in node.partition_names`. Also decide (phase 4) whether
+  SLURM ever lets a job with an ended reservation run at all: SLURM normally
+  rejects or holds such jobs rather than moving them to general nodes. This is
+  a fidelity question.
+- Changes output: yes.
+
+### R3 — Shrinking a job on node-down leaks QOS node quota and power (`wrong-result`, confirmed)
+
+When a node goes down under a multi-node job and there's no free node to
+swap in, `_check_down_nodes` (`controller.py:1868-1880`) shrinks the job:
+`job.nodes -= 1`. Start-time accounting used the original count
+(`QOS.job_started` subtracts `job.nodes`; `_submit` adds
+`true_node_power * job.nodes` to `power_usage`). End-time accounting uses
+the decremented count (`QOS.job_ended`, `_end_job`). So each shrink
+permanently leaks one node of quota and one node's power.
+
+Evidence (runtime harness, baseline): `power_usage` drifts from the first
+shrink (2024-09-03 08:52) on, reaching 7.4 kW off the true sum. QOS `p_half`
+`usr_node_quota_remaining` is not restored at end of run for 4 users
+(deltas −1, −1, −3, −5 nodes). Those users are held by the per-user node
+limit earlier than they should be for the rest of the run, which changes
+scheduling. The power error also reaches the power log CSV and the
+power-aware experiments that read `power_usage`.
+
+Related (read, not yet measured): on the single-node "terminate and
+respawn" path, `job.end` is set to the down time but `job.runtime` is left
+unchanged, so `_end_job` charges energy for the full runtime, and the
+respawned job (`resub_*`) charges the remainder again (double-counted
+energy); the fairshare usage update likely does the same. The 27
+`end - start != runtime` rows in the output are probably these jobs.
+
+- Fix: release QOS quota and power for the removed node at shrink time
+  (`partition_qos` per-node release; `power_usage -= true_node_power`), and
+  set `job.runtime` (or a separate "ran for" field) on termination.
+- Changes output: yes (QOS holds), plus the power logs.
+
+### C1 — `Controller(run_logs=None)` crashes on the first step (`crash`, confirmed)
+
+`Controller.__init__` accepts `run_logs=None`, but `_print_stats`
+(`controller.py:2362`) unconditionally opens `self.run_logs.print_log_fp`,
+which raises `AttributeError`. The runtime harness hit this. `--serve` mode
+constructs `PublishingController(config, output, slice_buffer=...)` without
+`run_logs` (`main.py`), so serve mode should hit the same crash on its first
+logged step (read; to reproduce).
+
+- Fix: guard on `self.run_logs`, or have serve mode set up run logs.
+- Changes output: no.
+
+### S-list — system-specific code (inventory in progress)
+
+| Where | What | Proposed |
+|---|---|---|
+| `aux_funcs.py:141` | `system == "kestrel"` node-name regex (HPE Cray xname) | generic SLURM hostlist parser; drop `system` key |
+| `partition.py:213` | rack = first 5 chars of node name | from `topology.conf` or config (check usage first) |
+| `data_reader.py:189` | any reservation with "repair" in its name is impromptu | config only (`impromptu_reservation_names`, or a pattern) |
+| `data_reader.py` (≈400–470, 983–1100), `controller.py:2121` | HPE/ARCHER2 sliding reservations | plug-in or remove (decide after inventory) |
+| `configs/hpe_configs/` | 11 ARCHER2 configs | depends on the row above; also see data-policy |
+
+### D-list — data policy (CONTRIBUTING §5)
+
+- `configs/hpe_configs/*.yaml` contain absolute paths into a personal home
+  directory, including a username.
+- `configs/kestrel_conf.yaml` lists internal reservation names.
+
+Both are already in public history; to be triaged.
+
+## Open questions / next
+
+- Phase 1 coverage and profile results (runs in progress).
+- Runtime harness results: node exclusivity, power/QOS bookkeeping (from
+  reading the code, the shrink path in `_check_down_nodes` decrements
+  `job.nodes` after the QOS and power accounting for the start, so
+  `job_ended` and `_end_job` release one node fewer than was taken; expected
+  to show as leaks).
