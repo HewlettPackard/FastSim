@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** In progress — phases 1–2 done; phases 3a and 3b done; phase 3c next
+- **Status:** In progress — phases 1–3 done; phase 4 (SLURM fidelity) next
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -262,8 +262,11 @@ Reproduced in the R1-fixed run: `p_half` (4 users, deltas −1 to −9) and
 (`controller.py:2362`) unconditionally opens `self.run_logs.print_log_fp`,
 which raises `AttributeError`. The runtime harness hit this. `--serve` mode
 constructs `PublishingController(config, output, slice_buffer=...)` without
-`run_logs` (`main.py`), so serve mode should hit the same crash on its first
-logged step (read; to reproduce).
+`run_logs` (`main.py`), so serve mode hits the same crash. **Reproduced in
+3c:** a real `--serve` run with a test client died at sim t = 60 s (the first
+step) with this `AttributeError`. The server kept answering and told the
+client "simulation finished; latest available t=60", so the crash looks like
+a normal end (SV1).
 
 - Fix: guard on `self.run_logs`, or have serve mode set up run logs.
 - Changes output: no.
@@ -476,8 +479,8 @@ in the table. R4 (fairshare ties) is under Findings.
   must be provided for regression energy model.` `Controller.__init__`
   (`controller.py:271-284`) never passes `P_min`/`P_max`. The YAML has `Pmin`/
   `Pmax`, which nothing forwards.
-- The `--power_weight` and `--power_alpha` CLI flags (`main.py:273-274`) are
-  parsed but never used.
+- All six `--power_*` CLI flags (`main.py:273-278`) are parsed but never
+  used.
 - `slurm.conf`'s `PriorityWeightPower` (764,730,000 here) is read into the config
   (`config.py:71`) but never used. The sorter reads `config.power_weight`.
 - `configs/kestrel_conf.yaml` (the README's "live power-aware example") sets
@@ -585,8 +588,10 @@ These are exactly the longest-waiting jobs. The simulated queue is shorter
 than the real one from the first step, so waits are biased low, and the jobs
 that waited longest in reality are never compared. Fix: keep every job
 submitted by `sim_end` and run until they finish, or stop at `sim_end` and
-treat unfinished jobs as right-censored in the metrics. Changes output: yes,
-likely large (not yet measured).
+treat unfinished jobs as right-censored in the metrics. The validation
+figures can't reveal this: post-processing builds the "ground truth" from
+the same results pickle, so it misses the same jobs (3c). Changes output:
+yes, likely large (not yet measured).
 
 #### R9 — Jobs running at sim start keep their full time limit (`wrong-result`, confirmed)
 
@@ -665,6 +670,60 @@ Changes output: yes.
 | CF3 | slurm.conf time values are parsed as `days-hours` only. `HH:MM:SS` forms raise, keys are case-sensitive (slurm.conf isn't), and an inline `#` comment would break `int()`. | hygiene (latent) | read | no |
 | CF4 | Docs drift. Not in `default_conf.yaml`: the power keys, `supplementary_resv`, `predicted_power`/`predicted_runtime`, `Pmin`/`Pmax` (unused, C3). README errors: "Drain events are simulated in a conventional way" (FD1); `approx_excess_assocs` "trims unused associations" (ignored, F6); `nodes_down_in_blades` and the sliding-reservation option (crash, C4); power-aware section (C3). README Limitations should add DR1 and R8. The comment "Priority weight defaults are set to ARCHER2 defaults" is stale (all defaults are 0). `slurm_dump_anon.sh:85` hard-codes event dates. | hygiene | read | no |
 
+## Phase 3c: periphery (`main.py`, `post_process.py`, `plotting.py`, `interactive_shell.py`, `aux_funcs.py`, `logging_setup.py`, `scripts/`)
+
+Read in full (`plotting.py` skimmed apart from the wait-curve code). Checks:
+- a real `--serve` run with a small ZMQ client;
+- `post_process.run` on the baseline pickle (output in the scratchpad);
+- the wait-curve helpers on its output;
+- `to_pickle("")`.
+
+#### PL1 — Wait-over-time figures are empty under pandas 3 (`wrong-result`, confirmed)
+
+Results pickles written under pandas 3 hold `datetime64[us]`.
+`compute_wait_event_df` converts to hours with `astype('int64') // 10**9`,
+which assumes nanoseconds (`plotting.py:56`), and
+`plot_wait_time_over_time` converts back the same way. Every point lands in
+January 1970, nothing falls inside the sim window (`_ymax_in_range` returns
+None), and `avg_wait` is 1000× too small. With the columns cast to ns, the
+same data gives a window maximum of 1216.2 h. Figures 1–3 of `run_all_plots`
+(overall, by partition, by QOS) are affected, and so would anything else
+that builds datetimes from int64. Same root cause as R6: the code relies on
+pandas 2 defaults, and `requirements.txt` is unpinned. Fix: use
+`.dt.as_unit("s")`, or plain Timestamp arithmetic. Changes output: figures
+only.
+
+#### PP2 — Shrunk jobs produce fake waits in post-processing (`wrong-result`, confirmed, small)
+
+`explode_shrunk_jobs` splits a job whose `node_timeline` has more than one
+entry into `resub_shrunk_<jid>_<k>` segments. Each segment copies the
+original `submit`, so segment k > 0 shows a "wait" equal to the time until
+the shrink (5–19 h in the baseline), and each segment counts as an extra job
+in `sim_jobs_df`. For the 8 shrunk baseline jobs, `compare_df` compares a
+piece rather than the original job. `root_jid("resub_shrunk_123_0")` returns
+`123_0`, which looks like an array element. Fix: give segments `submit =
+segment start` (or exclude them from wait metrics) and strip the segment
+suffix in `root_jid`. Changes output: post-processed metrics, small here,
+larger with more node-down evictions (FD1, MS1 off).
+
+| ID | Finding | Category | Evidence | Output change |
+|---|---|---|---|---|
+| SV1 | Serve mode: an exception in the simulator thread is printed on the server's stderr only. `_run`'s `finally` closes the slice buffer, and clients get "simulation finished", the same as a normal end (C1 reproduced this way). The run is never saved except at periodic checkpoints, and END kills the daemon sim thread. Fix: record the exception and return it to clients; save results on close. | hygiene (masked crash) | confirmed (C1 run) | no |
+| M1 | **The end-of-run summary is always empty for short windows.** `print_sim_result` keeps jobs with `init_time + 2 d < true_submit < max_submit − 2 d`, which keeps 0 rows for any window ≤ 4 days (baseline: 0), and R6 removes almost everything else. It prints `nan` with numpy `RuntimeWarning`s, and `max()` raises on an empty history. | wrong-result | confirmed (baseline log) | summary only |
+| M2 | `--output` defaults to `""`, which crashes with `FileNotFoundError` from `to_pickle("")` at the first checkpoint (step 50,000) or the final save, after the run's work is done; logs go to `./logs/logfile_.log`. Fix: make `--output` required (offline mode). | crash | confirmed (`to_pickle("")`) | no |
+| PP1 | **ND1 lead resolved for post-processing.** `true_jobs_df` excludes `resub_*` rows, and `compare_df` takes the first simulated attempt per original job (39,582 rows; every original present). `sim_jobs_df` counts every piece as a job (39,631 rows), so the wait-curve and per-group figures include splinters and shrunk segments (PP2). | inconsistency | confirmed | figures, small |
+| PP3 | **Initial-state rewrite dilutes comparisons.** `run` restores the original submit for jobs running or queued at sim start, and the true start for running jobs. So the 1,607 jobs running at start have sim wait equal to true wait by construction, and queued jobs carry their pre-window wait in both. Mean sim wait in `sim_jobs_df` is 32.3 h, against 5.14 h measured from sim submit. These jobs are detected by `true_submit == sim_start − 1 s / + 5 s`, so a `--sim-start` that doesn't match the run silently skips the rewrite. Proposal: report window-submitted jobs separately from initial-state jobs. | inconsistency | confirmed | metrics |
+| PP4 | `post_process.run` accepts `sim_end` but never uses it (no window filter). Output goes to `../processed_results` relative to the working directory, and figures to `../figures`. | hygiene | read | no |
+| Q8′ | **Q8 is latent in this baseline:** no job has `submit ≠ true_submit` outside the initial-state rewrite, i.e. no submit holds occurred. `compare_df.sim_wait_time` uses `submit`, which is reset at hold release, so it will understate waits once holds occur. | inconsistency | confirmed (count), latent | no (baseline) |
+| PL2 | `compute_wait_event_df` duplicates each job's row once per node with `iterrows`. | performance | read | no |
+| IS1 | The inspector's `step` command can never run: nothing defines `_step_lock` (the README says it is conditional). If it ran, it would call `_step` without advancing time. | hygiene | read | no |
+| AX1 | `job_history_to_df` catches any per-job exception, prints it and **drops the job** from the results. It also prints a `\r` progress line for every job (39k lines in each log). | hygiene (latent wrong-result) | read | no |
+| SC1 | **`slurm_dump.sh` produces a historic-reservation file `data_reader` can't read.** `sreport ... -n` omits the header, and `get_reservations` reads with `header=0` and named `usecols`. The dump in use has a header with `Id` and `TotalTime` columns, so it came from a different command; `slurm_dump_user.sh` adds the header correctly. Also hard-coded dates, a site-specific `slurm.conf` path (S-list), and `GrpSubmit` listed twice. | crash | read | no |
+| SC2 | **`slurm_dump_anon.sh` anonymises only the User and Account columns.** These go out in clear: `SubmitLine` (`--account=`, paths under home directories), `JobName`, reservation names (sinfo), and the events `Reason`/`User` columns (admin usernames). Its assoc dump has no `Shares` column, so real shares are lost (FastSim defaults to 1). There's no sreport dump, event dates are hard-coded (CF4), unquoted `echo $line` collapses whitespace and glob-expands `*`, and it runs one subprocess per line (slow). Also under D-list. | data-policy, hygiene | read | no |
+
+`compare_results.py` compares rows by position after canonicalising values,
+which suits the deterministic-baseline workflow. No finding.
+
 ### S-list — system-specific code (inventory in progress)
 
 | Where | What | Proposed |
@@ -676,6 +735,7 @@ Changes output: yes.
 | `data_reader.py:744-754` | ARCHER2 accounting fix: user `00:00:00` reassigned to the other user of a two-user account | config flag or remove |
 | `data_reader.py:189` | any reservation with "repair" in its name is impromptu | config only (`impromptu_reservation_names`, or a pattern) |
 | `data_reader.py` (≈400–470, 983–1342), `controller.py:2121` | HPE/ARCHER2 sliding reservations and LUMI blade-down grouping; most modes crash today (C4) | plug-in or remove (decide after inventory; C4 favours remove) |
+| `scripts/slurm_dump.sh:24` | copies `slurm.conf` from a site-specific path | take the path as an argument or from `$SLURM_CONF` (as `slurm_dump_user.sh` does) |
 | `configs/hpe_configs/` | 11 ARCHER2 configs | depends on the row above; also see data-policy |
 
 ### D-list — data policy (CONTRIBUTING §5)
@@ -684,7 +744,10 @@ Changes output: yes.
   directory, including a username.
 - `configs/kestrel_conf.yaml` lists internal reservation names.
 
-Both are already in public history; to be triaged.
+- `scripts/slurm_dump_anon.sh` is presented as the anonymising dump, but it
+  leaves names in several columns and files (SC2).
+
+The first two are already in public history; all are to be triaged.
 
 ## Open leads (not yet findings)
 
@@ -723,24 +786,25 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 
 ## Next
 
-- Phase 3c (`main.py`, `post_process.py`, `plotting.py`,
-  `interactive_shell.py`, `aux_funcs.py`, `logging_setup.py`, `scripts/`):
-  post-processing merging of `resub_*` rows (ND1); which submit time the
-  metrics use (Q8); C1 in serve mode; CF1 in serve mode; how metrics treat
-  the window edges (R8).
+- Phase 4 (SLURM fidelity): check every item marked "phase 4" in this note
+  against SLURM documentation and source, and record each as confirmed
+  divergence, matches SLURM, or out of scope. Then phase 5 (triage into fix
+  issues for maintainer review before opening).
 - R8 and R9 are likely the largest output changes found so far and haven't
   been measured; per the decision above, measure them in the fix phase.
 - Maintainer decisions so far: R1 → Option A (dump reservation
   flags/users/accounts); MS1 → make the same-rack wait configurable, with
   per-job `--switches` parsing as a separate issue; R8/R9 → measure in the
   fix phase, not before triage (2026-12-10).
-- Scratch probes used in 3a and 3b (session scratchpad, not committed):
+- Scratch probes used in 3a–3c (session scratchpad, not committed):
   backfill probe (B1 stats), queue/QOS end-of-run probe, fairshare tie
   probe, `job_queue` repro script, an R1-fixed scratch copy of `scheduler/`,
   a `max_switch_wait: 0` config variant, the priority tie-order count (P1),
   the raw-dump probe (`dr_probe.py`: window accounting, cancelled, init
   state, events, merge), the HPE-mode repro (C4), the `get_config` reuse
-  repro (CF1), and a `default_queue_depth: 10750` config variant (R7). Their methods and results are
+  repro (CF1), a `default_queue_depth: 10750` config variant (R7), a serve-mode
+  test client (C1/SV1), and a post-processing run on the baseline pickle
+  (PP1–PP3, PL1). Their methods and results are
   recorded above; recreate them from these descriptions if needed.
 - The audit tools are in `scripts/` and ship in the audit PR together with
   this note (decided 2026-12-10, instead of a separate PR, so they don't live
