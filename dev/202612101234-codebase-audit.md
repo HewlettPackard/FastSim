@@ -83,7 +83,7 @@ Flagged, with investigation:
 - **Reservation jobs placed outside their partition (10 jobs, all in one
   reservation).** Jobs with a reservation were placed on nodes not in their
   partition. SLURM requires a job's nodes to be in both its partition and
-  its reservation. Phase 4 item; checking the reservation scheduler code.
+  its reservation (confirmed in phase 4.4). See R2.
 - **Reservation check: every job failed (39,612/39,612).** This was a bug
   in my checker (it didn't apply the simulator's reservation filtering),
   and investigating it led to finding R1 below.
@@ -214,10 +214,10 @@ reservation's nodes.
   117,748 node-steps. SLURM requires nodes to be in both the partition and
   the reservation.
 - Fix: flip the condition (`< self.time`) and filter candidates by
-  `job.partition.name in node.partition_names`. Also decide (phase 4) whether
-  SLURM ever lets a job with an ended reservation run at all: SLURM normally
-  rejects or holds such jobs rather than moving them to general nodes. This is
-  a fidelity question.
+  `job.partition.name in node.partition_names`. **Phase 4.4:** SLURM either holds such
+  a job (if tested before the ended reservation is purged) or clears the
+  reservation from it at purge time, after which it schedules as an ordinary
+  job in its partition. The code's intent matches the second path.
 - Changes output: yes.
 
 ### R3 — Shrinking a job on node-down leaks QOS node quota and power (`wrong-result`, confirmed)
@@ -318,11 +318,11 @@ code is hard to follow, and the fix phase should fold it into the single
 | ID | Finding | Category | Evidence | Output change |
 |---|---|---|---|---|
 | L1 | Node down/up, reservation start/end and job-cancel times are not in the event-time `min()` (`controller.py:684-690`); they are processed at the next step that happens for another reason. Lateness is bounded by step spacing (≤ ~32 s: bf cycles every `bf_interval` + 2.5 s). The down duration is applied from the processing time (`up_time = self.time + duration`, `:1926`), so up times shift too. | fidelity-divergence | read | yes, small |
-| L2 | Event-triggered ("small") scheduling runs only on job-finish events (`:738-743`), not on submissions. To verify in phase 4 how SLURM with `defer` triggers `schedule()` on submit. | fidelity-divergence | read | yes |
-| L3 | `sched_min_interval` is measured from the last *event-triggered* pass only; periodic passes don't update `previous_small_sched`. SLURM measures from the end of any pass. | fidelity-divergence | read | yes, small |
+| L2 | Event-triggered ("small") scheduling runs only on job-finish events (`:738-743`), not on submissions. **Phase 4.2: confirmed.** SLURM queues a limited pass on every batch submit, run at most every `batch_sched_delay` (20 s here), with or without `defer`. | fidelity-divergence | confirmed (source) | yes |
+| L3 | `sched_min_interval` is measured from the last *event-triggered* pass only; periodic passes don't update `previous_small_sched`. SLURM measures from the end of any pass (**phase 4.2: confirmed**, `_sched_agent`). | fidelity-divergence | confirmed (source) | yes, small |
 | L4 | SLURM scheduler limits that this `slurm.conf` sets but the sim ignores: `max_sched_time`, `sched_max_job_start` (200), `partition_job_depth` (1000), `bf_max_job_user_part` (2000), `batch_sched_delay`, `max_rpc_cnt`. Already listed as "not yet implemented" in `config.py`. | fidelity-divergence | read | yes, if implemented |
 | L5 | `max_steps` stops after `max_steps + 1` steps (`>` instead of `>=`). | hygiene | read | no |
-| MS1 | **Same-rack wait applies to every job.** Every job of ≤ `max_switch_nodes` (256) nodes waits up to `max_switch_wait` (172,800 s = 2 days, from `slurm.conf`) for nodes on one "rack" (the first 5 characters of the node name). This applies in the main, reservation and backfill schedulers. Per the SLURM docs (slurm.conf, sbatch `--switches`, topology guide), `max_switch_wait` caps the wait for jobs that request a switch count; with no request there is no delay, and no slurm.conf/topology.conf option sets a default switch count (TopologyParam entry not yet checked verbatim). With `TopologyParam=dragonfly` (set here), the topology guide says jobs are spread across as many leaf switches as possible, the opposite of packing. Caveat on the trace evidence: only 37 of 4.2M submit lines contain `--switches`, but `SubmitLine` records only the command line, so `#SBATCH --switches` in scripts, `SBATCH_REQ_SWITCH`, and a site `job_submit` plugin that sets the field would all be invisible. Whether this site applies a switch request to all jobs is a question for the site admins; the dumps have no per-job node lists to check placement directly. Measured with `max_switch_wait: 0`: mean wait 5.14 → 5.18 h, p95 34.5 → 38.2 h (over all output rows, including `resub_*`; over the 39,582 original jobs only: 5.14 → 5.22 h, p95 34.5 → 38.6 h), multi-node jobs spanning >1 rack 116 → 668, and `resub_*` splinter jobs 38 → 486 (once jobs no longer pack into cabinets, a node-down finds no free swap node more often). Small effect on waits in this window, larger effect on placement and node-down handling. Proposal: apply the wait only to jobs whose submit line has `--switches=count[@time]`, with leaf switches from `topology.conf` or config (see S-list). | fidelity-divergence, system-specific | confirmed (counterfactual run) | yes |
+| MS1 | **Same-rack wait applies to every job.** Every job of ≤ `max_switch_nodes` (256) nodes waits up to `max_switch_wait` (172,800 s = 2 days, from `slurm.conf`) for nodes on one "rack" (the first 5 characters of the node name). This applies in the main, reservation and backfill schedulers. Per the SLURM docs (slurm.conf, sbatch `--switches`, topology guide), `max_switch_wait` caps the wait for jobs that request a switch count; with no request there is no delay, and no slurm.conf/topology.conf option sets a default switch count (**phase 4.5: confirmed in source**; only `--switches`, its environment variable, or a site `job_submit` plugin set `req_switch`; under `TopologyParam=dragonfly` counts above 1 are reset to 0). With `TopologyParam=dragonfly` (set here), the topology guide says jobs are spread across as many leaf switches as possible, the opposite of packing. Caveat on the trace evidence: only 37 of 4.2M submit lines contain `--switches`, but `SubmitLine` records only the command line, so `#SBATCH --switches` in scripts, `SBATCH_REQ_SWITCH`, and a site `job_submit` plugin that sets the field would all be invisible. Whether this site applies a switch request to all jobs is a question for the site admins; the dumps have no per-job node lists to check placement directly. Measured with `max_switch_wait: 0`: mean wait 5.14 → 5.18 h, p95 34.5 → 38.2 h (over all output rows, including `resub_*`; over the 39,582 original jobs only: 5.14 → 5.22 h, p95 34.5 → 38.6 h), multi-node jobs spanning >1 rack 116 → 668, and `resub_*` splinter jobs 38 → 486 (once jobs no longer pack into cabinets, a node-down finds no free swap node more often). Small effect on waits in this window, larger effect on placement and node-down handling. Proposal: apply the wait only to jobs whose submit line has `--switches=count[@time]`, with leaf switches from `topology.conf` or config (see S-list). | fidelity-divergence, system-specific | confirmed (counterfactual run) | yes |
 | MS2 | 113 jobs span multiple racks even though they started before their switch-wait expired. These are probably node-down swaps (`_find_replacement_node` ignores racks). | inconsistency | read | — |
 | MS3 | `_sched_main` scans every free node for every job (`:1175`), and removes from a list (`:1216`). | performance | read (profile) | no |
 
@@ -330,9 +330,9 @@ code is hard to follow, and the fix phase should fold it into the single
 
 **Partition-failed withholding** (open lead): `_sched_main` drops every node
 of a partition from the free list once a job in that partition can't start.
-From my reading this matches SLURM's `fail_by_part` handling (it removes the
-partition's nodes from `avail_node_bitmap`). It stays a phase-4 check
-against source.
+**Phase 4.2: matches SLURM** (`fail_by_part` in `_schedule` removes the
+partition's nodes from `avail_node_bitmap` on `ESLURM_NODES_BUSY`; limit
+holds don't trigger it). Not a divergence.
 
 ### 3a.2 Backfill (`_prep_new_bf`, `_prep_bf_map`, `_prep_bf_q`, `_backfill`, `_get_backfill_jobs`)
 
@@ -355,12 +355,12 @@ Probe on the baseline:
 | ID | Finding | Category | Evidence | Output change |
 |---|---|---|---|---|
 | B1 | **Stale "now" in later lock holds.** The fit test (`:1563`) is `interval_end >= interval_start + reqtime`, and a job is started "now" if `usage_block_start <= bf_secs_past` (`:1651`). But the job really starts at `self.time`, which is later than both. (a) `bf_secs_past` advances by `bf_yield_interval` (2 s) per hold while the clock advances by interval + sleep (2.5 s), so it lags elapsed time by up to 139.5 s at hold 280. (b) The fit test doesn't use "now" at all. Result: 133 of 33,256 backfill starts overran their finite free interval, median 85 s, max 105 s. In the baseline those finite ends can only be earlier backfill plans (no reservations), so each overrun delays a higher-priority job's planned start. With reservations (after R1), the same gap lets a backfilled job run into a reservation's start. Fix: `rel_now = (self.time - cycle_start)` and require `interval_end >= max(interval_start, rel_now) + reqtime`. | wrong-result | confirmed | yes, small |
-| B2 | `bf_resolution` floors both the start and the end of a planned block (`:1664-1670`), so a planned window can end up to 600 s before the job's time limit and later plans can overlap it. To verify against SLURM's rounding in phase 4. | fidelity-divergence | read | yes |
-| B3 | Any node down/up or reservation change during a cycle empties `bf_queue` (`:1946`, `:2000`, `:2008`; the comment says "even with bf_continue"). The `slurm.conf` docs say `bf_continue` keeps processing "even if job or node state changes". Phase 4 check against source. With 466 nodes having down events in 3 days, this may truncate many cycles (not measured yet). | fidelity-divergence | read | yes |
+| B2 | `bf_resolution` floors both the start and the end of a planned block (`:1664-1670`), so a planned window can end up to 600 s before the job's time limit and later plans can overlap it. **Phase 4.3: matches SLURM**, which floors both ends the same way (`backfill.c:2966-2970`). Not a divergence. | — | confirmed (source) | — |
+| B3 | Any node down/up or reservation change during a cycle empties `bf_queue` (`:1946`, `:2000`, `:2008`; the comment says "even with bf_continue"). The `slurm.conf` docs say `bf_continue` keeps processing "even if job or node state changes". **Phase 4.3:** with `bf_continue`, SLURM keeps going after node changes (divergence) but ends the cycle on reservation changes (the sim matches there). With 466 nodes having down events in 3 days, this may truncate many cycles (not measured yet). | fidelity-divergence (node changes only) | confirmed (source) | yes |
 | B4 | `_prep_bf_q`'s `KeyError` handler (`:1424`) only logs, which leaves `self.bf_done` from the **previous** cycle (or unset on the first cycle, which then fails with `AttributeError`). It's reached when a reservation queue's key isn't in `partitions.free_blocks`; it's unreached in the baseline. Fix: build `bf_done` with `bf_max_reqtime.get(resv, 0)`. | wrong-result | read | no (baseline) |
 | B5 | Rack mode: trimming an early interval removes its nodes from `valid_nodes_by_rack` (`:1614-1616`) even when the same node is also valid through a later interval. This happens after a plan splits a node's free time in two. It undercounts, so a job can be left unplanned or unstarted when it fits. | wrong-result | read | yes, small |
 | B6 | If a "start now" job loses a node to the main scheduler during the yield (`:1658`), it isn't started, but the bookkeeping still carves its window out of the snapshot. Its nodes stay blocked for the rest of the cycle, and the job isn't retried. | inconsistency | read | yes, small |
-| B7 | Reservation jobs are tested before all normal jobs, whatever their priority (`_prep_bf_q` appends them last, then pops from the end). The same holds in the main pass (`_sched_reservations` runs before `_sched_main`). SLURM keeps one priority-ordered list. | fidelity-divergence | read | yes (only with reservation jobs) |
+| B7 | Reservation jobs are tested before all normal jobs, whatever their priority (`_prep_bf_q` appends them last, then pops from the end). The same holds in the main pass (`_sched_reservations` runs before `_sched_main`). **Phase 4.3: matches SLURM.** `sort_job_queue2` puts every job with a reservation ahead of all others, in the main scheduler and backfill. Not a divergence. | — | confirmed (source) | — |
 | B8 | Per job, `sorted(free_blocks.items())` plus a partition filter over every node of every interval (`:1519`, `:1565-1572`); `_prep_bf_map` walks every node every cycle (13% of runtime). Proposal: keep intervals sorted, and cache node sets per partition. | performance | read (profile) | no |
 | B9 | `_backfill` removes started jobs with `list.remove` (`:1456`), which is linear and leans on `Job.__eq__`. | performance | read (profile) | no |
 
@@ -504,9 +504,10 @@ division. With `PriorityWeightJobSize` 221,771,700 and 2,314 nodes, the
 maximum size contribution is **95,839**, against weights of 30.6M (age),
 38.2M (partition), 76.5M (QOS) and 397.7M (fairshare). Job size has no real
 effect on priority. The hard-coded `256` is a system-specific constant (it
-matches `max_switch_nodes`, but is a separate literal). SLURM's size factor is
-`nodes / total_nodes` (PriorityFlags such as `SMALL_RELATIVE_TO_TIME` and
-`MAX_TRES` change this; phase 4).
+matches `max_switch_nodes`, but is a separate literal). SLURM's size factor (phase 4.1) is
+`(nodes / cluster_nodes + cpus / cluster_cpus) / 2` over the whole cluster,
+≈ `nodes / 2452` here: about 23.0M for a 256-node job against the sim's
+95,839 maximum.
 - Fix: `nodes / total_nodes * W` (or the configured SLURM variant), with no
   literal 256.
 - Changes output: yes.
@@ -518,8 +519,8 @@ schedulers pop from the end (`priority_sorters.py:160-178`). `uniq_id` is a
 blake2b hash of `jid|submit` (`job_queue.py:1016`), chosen for determinism,
 so among jobs with identical priority and wait the order is effectively
 random. Array elements and batches of identical jobs are exactly that case.
-SLURM breaks priority ties by job ID (lower first; phase 4: confirm in
-`sort_job_queue2`). Measured on the baseline, grouping jobs whose priority
+SLURM breaks priority ties by submit time, then job ID (lower first;
+confirmed in `sort_job_queue2`, phase 4.1). Measured on the baseline, grouping jobs whose priority
 inputs and request are identical (same submit, user, account, partition,
 QOS, nodes, `launch_time`, time limit): 3,724 groups holding 36,555 jobs.
 Over pairs within a group that started at different times:
@@ -534,12 +535,12 @@ index), keeping `uniq_id` last for determinism. Changes output: yes.
 
 | ID | Finding | Category | Evidence | Output change |
 |---|---|---|---|---|
-| P2 | `PriorityFlags` (`MAX_TRES` here) isn't modelled, and the multifactor sum stays a float where SLURM truncates to an integer (so SLURM has more ties, which P1's tie-break then decides). Partition and QOS factors are normalised by the maximum in `data_reader` and age runs from `launch_time` (eligibility), which both match SLURM. Phase 4: check each flag this site sets. | fidelity-divergence | read | yes, small |
+| P2 | `PriorityFlags` (`MAX_TRES` here) isn't modelled, and the multifactor sum stays a float where SLURM truncates to an integer (so SLURM has more ties, which P1's tie-break then decides). Partition and QOS factors are normalised by the maximum in `data_reader` and age runs from `launch_time` (eligibility), which both match SLURM. **Phase 4.1:** truncation confirmed (negligible); `MAX_TRES` has no effect here (no billing weights on simulated partitions). | fidelity-divergence | confirmed (source) | yes, negligible |
 | P3 | Each sort evaluates every factor function for every job (`sum([...])` per key; 13.2M factor calls per run). Fairshare, partition and QOS factors are constant within a sort and could be cached per association/partition/QOS. | performance | read (profile) | no |
 | F1 | **Fairshare starts with zero usage for everyone** (`fairshare.py:730`, TODO). In the first days of a window every user ranks only by recent sim usage, and combined with R4 the factor at start is an arbitrary spread from 0 to 1. The trace has jobs that ran before `sim_start`, so initial usage could be seeded from them with decay, or the run could include a warm-up period that is excluded from metrics. | fidelity-divergence | read | yes |
 | F2 | **The tree counts 4,314 user associations; only 187 user-account pairs run jobs in this window.** The factor is `1 - rank / tot_num_assocs`. The `excess_usr_assocs` workaround for assocs dumped with deleted ones is commented out (`:694-703`, "should be handled in data_reader"), and the config sets `approx_excess_assocs: 0`. SLURM also counts inactive but existing associations, so a large count is not wrong in itself; deleted ones are. 3b: check whether the dump script uses `withdeleted` and whether `data_reader` filters. | fidelity-divergence | confirmed (counts) | yes, if deleted assocs are included |
-| F3 | Usage is node-seconds (`job.nodes * Δt`). SLURM charges TRES billing (`TRESBillingWeights`, `MAX_TRES`), which differs from node-seconds for GPU and big-memory nodes. The simulator models whole nodes only. No `shared` partition jobs appear in the baseline output (3b: where they are dropped, and how much load that removes). | fidelity-divergence | read | yes |
-| F4 | Tie detection compares each user's LevelFS with the **last leaf visited anywhere** in the traversal (`:544`), so a user can tie with a user in a different account. Siblings with equal LevelFS are ordered by name, descending (`:592`). Account ties aren't merged (documented NOTE). Phase 4: compare with `fair_tree.c`. | fidelity-divergence | read | yes, small |
+| F3 | Usage is node-seconds (`job.nodes * Δt`). SLURM charges TRES billing (`TRESBillingWeights`, `MAX_TRES`), which differs from node-seconds for GPU and big-memory nodes. The simulator models whole nodes only. No `shared` partition jobs appear in the baseline output (3b: where they are dropped, and how much load that removes). **Phase 4.1: matches for this site** (exclusive 104-CPU nodes, no billing weights, so billing = 104 × nodes and the constant cancels). | fidelity-divergence (other sites) | confirmed (source + slurm.conf) | no (this site) |
+| F4 | Tie detection compares each user's LevelFS with the **last leaf visited anywhere** in the traversal (`:544`), so a user can tie with a user in a different account. Siblings with equal LevelFS are ordered by name, descending (`:592`). Account ties aren't merged (documented NOTE). **Phase 4.1: confirmed** against `fair_tree.c` (ties only between consecutive siblings or under a tied parent; users before accounts at equal LevelFS). | fidelity-divergence | confirmed (source) | yes, small |
 | F5 | The periodic usage update for running jobs doesn't cap at `endlimit`, but the update at job finish does (`:441` vs `:478`). 1,081 baseline jobs run past their `endlimit` (trace overruns, ≤ 46 s), so the overrun is counted only if a periodic calc falls inside it. | inconsistency | confirmed (count) | negligible |
 | F6 | Hygiene: `excess_usr_assocs` is accepted but unused; `decay_constant_this_traversal` is unused; `update_shares` is never called and, if used, wouldn't set `new_child_usage`, which leaves LevelFS stale. The decay `(1 - ln2/T)^Δt` and usage `nodes·Δt·decay^Δt` match `priority_multifactor.c`, with no double counting at job finish (checked). | hygiene | read | no |
 | F7 | `_load_tree_slurm` filters the whole assoc DataFrame per account with `iterrows` (accounts × rows; part of init cost). | performance | read (profile) | no |
@@ -665,7 +666,7 @@ Changes output: yes.
 | DR9 | slurm.conf node/partition parsing: `feature=` doesn't match the NodeName keyword `Features=`. NodeSet `Nodes=` and partition `Nodes=ALL` aren't supported, and continuation lines aren't handled. A partition with no `QOS=` gets QOS `normal` as its partition QOS (SLURM: none). Kestrel uses none of these, so it's unexercised. | fidelity-divergence (latent) | read | no (this site) |
 | DR10 | Per-node `iterrows` over all events and reservations (`:422`, `:437`, O(nodes × rows)), plus row-wise `apply` throughout cleaning (part of the 11% init cost). | performance | read (profile) | no |
 | CF1 | **`get_config` mutates the module-level `defaults` dict**, so a second config loaded in the same process inherits the first slurm.conf's values for keys it doesn't set. Reproduced: `bf_interval` 30 s fresh, 99 s after first loading a config whose slurm.conf sets 99. Matters for serve mode, notebooks and tests. Fix: copy `defaults` per call. | wrong-result | confirmed (repro) | no (single-run CLI) |
-| CF2 | Built-in defaults that differ from SLURM's: `max_switch_wait` 172,800 s (SLURM documents 300 s; Kestrel sets 172,800, so no effect here, but a site that doesn't set it gets two-day waits; phase 4: confirm the SLURM default). `defer`, `bf_continue` and `JobRequeue` are parsed and never read; the behaviour is hard-coded (always "defer", L2; `bf_queue` always cleared, B3). Their built-in defaults (`defer` and `bf_continue` True) differ from SLURM's (both off), and Kestrel sets `bf_continue` but not `defer`. Phase 4: what not deferring means for submit-time scheduling. | fidelity-divergence | read | yes, if honoured |
+| CF2 | Built-in defaults that differ from SLURM's: `max_switch_wait` 172,800 s (SLURM documents 300 s; Kestrel sets 172,800, so no effect here, but a site that doesn't set it gets two-day waits; phase 4: confirm the SLURM default). `defer`, `bf_continue` and `JobRequeue` are parsed and never read; the behaviour is hard-coded (always "defer", L2; `bf_queue` always cleared, B3). Their built-in defaults (`defer` and `bf_continue` True) differ from SLURM's (both off), and Kestrel sets `bf_continue` but not `defer`. **Phase 4.2:** SLURM's default is 300 s (confirmed in `slurm.conf.5`). Not deferring affects only interactive allocations at submit, and job-finish passes (where the sim already behaves as non-deferred); batch submit passes happen either way (L2). | fidelity-divergence | confirmed (source) | yes, if honoured |
 | DR11 | Jobs in the initial queue are resubmitted at `sim_start + 5 s` (`:719`). Age priority uses the original submit (`SubmitPriority`), but the same-rack wait clock (`max_switch_wait_time`) and QOS submit accounting start at the resubmit, so a job that had already waited two days still waits up to two more for a single rack (MS1). | inconsistency | read | yes, small |
 | CF3 | slurm.conf time values are parsed as `days-hours` only. `HH:MM:SS` forms raise, keys are case-sensitive (slurm.conf isn't), and an inline `#` comment would break `int()`. | hygiene (latent) | read | no |
 | CF4 | Docs drift. Not in `default_conf.yaml`: the power keys, `supplementary_resv`, `predicted_power`/`predicted_runtime`, `Pmin`/`Pmax` (unused, C3). README errors: "Drain events are simulated in a conventional way" (FD1); `approx_excess_assocs` "trims unused associations" (ignored, F6); `nodes_down_in_blades` and the sliding-reservation option (crash, C4); power-aware section (C3). README Limitations should add DR1 and R8. The comment "Priority weight defaults are set to ARCHER2 defaults" is stale (all defaults are 0). `slurm_dump_anon.sh:85` hard-codes event dates. | hygiene | read | no |
@@ -724,6 +725,79 @@ larger with more node-down evictions (FD1, MS1 off).
 `compare_results.py` compares rows by position after canonicalising values,
 which suits the deterministic-baseline workflow. No finding.
 
+## Phase 4: SLURM fidelity
+
+Each "phase 4" item was checked against the SLURM source and man pages, and
+the original finding was updated with the result. **Source version:** SchedMD
+tag `slurm-24-05-3-1` (shallow clone in the session scratchpad; the man pages
+are read from the same tree, `doc/man/man5/slurm.conf.5`). The dumps don't
+record which SLURM version Kestrel ran in September 2024. 24.05 was current
+then, and the code paths cited here are long-standing, but line numbers are
+for this tag only. Verdicts:
+- **divergence**: confirmed against source;
+- **matches**: the sim does what SLURM does;
+- **out of scope**: not decidable from source, or not a SLURM question.
+
+Unless stated otherwise, source paths are under `src/slurmctld/`.
+
+### 4.1 Priority and Fair Tree
+
+| Item | Verdict | SLURM source | Detail |
+|---|---|---|---|
+| P1 tie order | **divergence** | `job_scheduler.c:2090-2245` (`sort_job_queue2`) | SLURM's queue order is: jobs with a reservation first, then partition `PriorityTier` (higher first), then priority (higher first), then **submit time** (earlier first), then **job ID** (lower first; array elements use the array's job ID), then array task ID. The sim's `(tier, priority, time − submit, uniq_id)` matches up to the job-ID step and then uses a hash. P1 stands as written. |
+| P4 (new) tie order of the initial queue | **divergence** | as above | Initial-queue jobs are resubmitted at `sim_start + 5 s` (DR11), so all 8,606 share one `submit`. The sim's second key (`time − submit`) is then equal for all of them, and ties fall straight to the hash. SLURM would order them by their real submit time. Fix with P1: sort on the original submit time, then job ID. |
+| PriorityTier | **matches** | as above | The sim sorts by `partition.priority_tier` before priority whenever tiers differ (the baseline has tiers 1 and 2, the `-stdby` partitions). The docstring in `_partition_priority_tier` quotes only the preemption meaning of PriorityTier, but the sort use is the right one. |
+| P2 integer priority | **divergence, negligible** | `plugins/priority/multifactor/priority_multifactor.c:680-791` | The weighted sum is a `double`, capped at `0xffffffff` and returned as `uint32_t`, so jobs within 1 of each other tie and fall to submit time. The sim keeps the float. |
+| P2 `PriorityFlags=MAX_TRES` | **matches (no effect here)** | `slurm.conf.5` (`MAX_TRES`, `TRESBillingWeights`) | MAX_TRES only changes how billable TRES is computed from `TRESBillingWeights`. With no billing weights, a job is billed for its allocated CPUs. Of the simulated partitions, only `csc` sets billing weights (no `csc` jobs in the window). No other flag is set. |
+| P2 age factor | **matches** | `priority_multifactor.c:2090-2104` | Age is `(now − accrue_time) / PriorityMaxAge`, capped at 1. The sim uses `launch_time` (eligible time). Accrue limits (`MaxJobAccrue*`) aren't in the QOS dump, so they can't be checked. |
+| R5 job-size formula | **divergence** | `priority_multifactor.c:2112-2182` | With neither `PriorityFavorSmall` nor `SMALL_RELATIVE_TO_TIME` set (Kestrel sets neither), SLURM uses `(min_nodes / node_count + cpus / cluster_cpus) / 2`, where `node_count` and `cluster_cpus` cover the **whole cluster** (2,452 nodes and 257,936 CPUs in this slurm.conf, including the GPU and other nodes the sim leaves out). For whole-node jobs on 104-CPU nodes this is ≈ `nodes / 2452`. SLURM's contribution with weight 221,771,700: 1 node ≈ 89.9k, 16 nodes ≈ 1.44M, 256 nodes ≈ 23.0M. The sim's maximum is 95,839. The code has a FIXME saying it should use TRES billing. |
+| F3 usage units | **matches (this site)** | `priority_multifactor.c:1184` (`calc_job_billable_tres`), `slurm.conf.5:7470` | SLURM charges billable TRES × time. Every simulated partition is `OverSubscribe=EXCLUSIVE`, every simulated node has 104 CPUs, and there are no billing weights (except `csc`), so billable TRES = 104 × nodes. LevelFS uses usage ratios, so the constant 104 cancels and node-seconds give the same factors. This becomes a divergence for shared partitions, mixed CPU counts or billing weights. QOS `UsageFactor` also scales usage in SLURM, but the QOS dump has no such column, so it can't be checked. |
+| R4 tie with infinite LevelFS | **divergence (bug confirmed)** | `plugins/priority/multifactor/fair_tree.c:192-205`, `:358` | LevelFS is `S / U`, infinity when U = 0 ("NOT A BUG"), and the tie test is exact `prev_level_fs == level_fs`, so zero-usage siblings tie. R4 stands as written. |
+| F4 ties across accounts | **divergence** | `fair_tree.c:327-395` (`_calc_tree_fs`) | `prev_level_fs` is local to one sibling list. A user ties only with the previous **sibling**, or, as the first child, only if its parent account was tied with the previous entry (`account_tied`). The sim compares with the last leaf visited anywhere, so two users in different, untied accounts with equal LevelFS tie in the sim and not in SLURM. |
+| F4 sibling sort | **divergence, small** | `fair_tree.c:136-160` (`_cmp_level_fs`) | Order is LevelFS descending, then **users before accounts** at equal LevelFS (needed for the tie rule above). Tied accounts are merged (`_merge_accounts`) and their children ranked together. The sim orders ties by name, descending, and doesn't merge tied accounts (documented NOTE). Ranking otherwise matches: `fs_factor = rank / user_assoc_count` with competition ranking (tied users share a rank, and the next untied user skips ahead), which is equivalent to the sim's `1 − rank / tot_num_assocs`. |
+| C3 `PriorityWeightPower` | **out of scope** | no match in the 24.05 source | Not a SLURM parameter. Relevant to the C3 decision on where the power weight should come from: a YAML key is the natural home, since stock SLURM rejects unknown slurm.conf keys. |
+
+### 4.2 Main scheduler
+
+| Item | Verdict | SLURM source | Detail |
+|---|---|---|---|
+| L2 scheduling on submit | **divergence** | `proc_req.c:3612-3676` (`_slurm_rpc_submit_batch_job`), `controller.c:2294-2318`, `job_mgr.c:4101-4172` (`job_allocate`) | Every batch submission calls `queue_job_scheduler()`, **whether or not `defer` is set**. The background loop then runs a limited pass (`default_queue_depth`) once `batch_sched_delay` has passed since its last pass (Kestrel sets 20 s; default 3 s). `job_allocate` is called with `allocate = 0` for batch jobs, so a batch job is never started inside the submit RPC. The sim triggers limited passes only on job finish, so a job submitted to an idle partition waits for the next periodic pass (`sched_interval`, 60 s) or a backfill cycle (30 s) instead of ≤ 20 s. Fix: queue a limited pass on submit, rate-limited by `batch_sched_delay` (L4 already lists it as unread). |
+| CF2 `defer` | **divergence (interactive jobs only)** | `job_mgr.c:4101-4110`, `proc_req.c:1873-1881` | `defer` changes two things. (1) For salloc/srun allocations, without `defer` SLURM tries to allocate at submit if the job is top priority in its partition. (2) On job completion, without `defer`, `schedule()` is called directly. With `defer` it goes through `batch_sched_delay`. The sim always behaves as if `defer` were set for (1), and as if it were unset for (2) (it runs a pass on finish, subject to `sched_min_interval`). For this site (no `defer`), (2) matches and (1) diverges for interactive jobs only. Batch jobs are unaffected. The sim doesn't know which trace jobs were interactive (the submit line's command would tell). |
+| L3 `sched_min_interval` | **divergence, small** | `job_scheduler.c:799-858` (`_sched_agent`) | Every pass, periodic (full queue) or event-triggered, goes through `_sched_agent`. Each waits until `sched_min_interval` after the **end of the previous pass of any kind** (`sched_last` is set after every `_schedule`). The man page says the same ("the minimum time between the end of one scheduling cycle and the beginning of the next"). Kestrel sets 2 s. |
+| Partition-failed withholding | **matches** | `job_scheduler.c:1806-2040` (`_schedule`) | On `ESLURM_NODES_BUSY` (and a few rarer errors) SLURM sets `fail_by_part`. It skips later jobs in that partition and removes the partition's nodes from `avail_node_bitmap`. Jobs held by QOS/association limits don't set it (unless `assoc_limit_stop`), and neither does a job in a reservation (only that reservation is blocked). The sim does the same: QOS-held jobs are skipped without failing the partition (`controller.py:1157-1159`). Not checked: SLURM exceptions that Kestrel doesn't use (`bf_min_age_reserve`, `bf_min_prio_reserve`, jobs with a required node list). Resolves the open lead. |
+
+### 4.3 Backfill
+
+| Item | Verdict | SLURM source | Detail |
+|---|---|---|---|
+| B2 `bf_resolution` rounding | **matches** | `plugins/sched/backfill/backfill.c:2966-2970`, `:3418-3419` | SLURM floors both the planned start and the planned end (`end_reserve`) to `bf_resolution`, and enforces a minimum of one slot. So a plan can end up to `bf_resolution` before the job's limit in SLURM too. B2 is not a divergence. |
+| B3 `bf_continue` on state change | **divergence (node changes); matches (reservations)** | `backfill.c:1149-1191` (`_yield_locks`) | After each lock yield, SLURM ends the cycle if partitions, config or **reservations** changed, with or without `bf_continue`. Without `bf_continue` it also ends the cycle on any job or node change. Kestrel sets `bf_continue`, so a node going down or coming up does **not** end the cycle. The sim empties `bf_queue` on node changes (`controller.py:1946-1947`), which diverges. It also empties it on reservation changes (`:2000`, `:2008`), which matches. Its comment "even with bf_continue" is right for reservations only. Reservation ends, deletions and updates bump `last_resv_update` (`reservation.c`, e.g. `job_resv_check` `:7350`, `:7377`). I didn't confirm whether a reservation merely **starting** does. |
+| B7 reservation jobs first | **matches** | `job_scheduler.c:2138-2141`; backfill sorts with the same function (`backfill.c:1883` → `sort_job_queue` → `sort_job_queue2`) | SLURM puts every job that has a reservation ahead of all others, before PriorityTier and priority, in both the main scheduler and backfill. The sim's reservation-first order (`_sched_reservations` before `_sched_main`; reservation jobs popped first in `_prep_bf_q`) is what SLURM does. B7 is not a divergence. |
+
+### 4.4 Reservations
+
+| Item | Verdict | SLURM source | Detail |
+|---|---|---|---|
+| R2 nodes in partition and reservation | **divergence (bug confirmed)** | `node_scheduler.c:3715-3870` (`_build_node_list`) | A job with a reservation gets `usable_node_mask` from `job_test_resv` (the reservation's nodes). Each candidate node set is then `config nodes ∧ partition nodes ∧ usable_node_mask`. A node must be in both, as the phase 2 check assumed. The sim filters neither the reservation's nodes nor the fallback general nodes by partition. |
+| R2 job whose reservation has ended | **matches the sim's intent, with a held-job case not modelled** | `reservation.c:6700-6760` (`job_test_resv`), `:7281-7380` (`job_resv_check`), `:761-800` (`_foreach_clear_job_resv`) | Two paths, depending on timing. (a) While the ended reservation's record still exists, a scheduling pass that tests the job **holds** it (`priority = 0`, an admin hold: "Holding job, expired reservation") and returns `ESLURM_RESERVATION_INVALID`. (b) `job_resv_check` runs every `PERIODIC_TIMEOUT` and purges an ended reservation once it has no running jobs (or is FLEX). The purge **clears the reservation from every pending job** ("linked to defunct reservation, clearing that reservation"), and those jobs then schedule as ordinary jobs in their partition. The sim's comment describes (b), which is right once the R2 condition is flipped and the nodes are partition-filtered. Path (a) is a race in SLURM: a job held that way stays pending until an admin releases it. Whether to model it is a research decision. The trace shows what actually happened to each job. |
+
+### 4.5 Topology (`--switches`, MS1)
+
+| Item | Verdict | SLURM source | Detail |
+|---|---|---|---|
+| CF2 default `max_switch_wait` | **divergence (default only)** | `job_mgr.c:733` (`max_wait = 300`), `slurm.conf.5:4215-4217` | SLURM's default is 300 s. The sim's built-in default is 172,800 s. Kestrel sets 172,800, so no effect here. |
+| MS1 who waits | **divergence (confirmed)** | `job_mgr.c:7362-7369`, `plugins/topology/tree/eval_nodes_tree.c:176-188`, `:701-726` | `wait4switch` is set only when the job has `req_switch`. That comes from `--switches` (`common/slurm_opt.c`), its environment variable, or a site `job_submit` plugin (the Lua API can set `req_switch`, `plugins/job_submit/lua/job_submit_lua.c:973`). No partition, QOS or slurm.conf option sets a default. A job without a request is placed with no wait. So whether Kestrel's jobs carried a switch request remains a site question (submit-line counts are a lower bound). |
+| MS1 under `TopologyParam=dragonfly` | **divergence (new detail)** | `eval_nodes_tree.c:1413-1436` (`eval_nodes_tree`), `:176-181` (`_eval_nodes_dfly`) | With dragonfly, a `req_switch` greater than 1 is **reset to 0** ("Maximum leaf switch count >1 probably makes no sense"). Only `--switches=1` waits. A job that can't fit in one leaf switch is spread over as many leaf switches as possible (`doc/html/topology.shtml:150-154`), which is the opposite of the sim's packing. `TopologyParam` entry verbatim (`slurm.conf.5:5875-5882`): "Dragonfly: Optimize allocation for Dragonfly network. Valid when TopologyPlugin=topology/tree." |
+| MS1 `max_switch_nodes` | **out of scope (sim-only)** | no match in source | The 256-node threshold above which the sim skips the wait is not a SLURM parameter. |
+| MS1 wait clock | **divergence, small** | `eval_nodes_tree.c:182-187` | SLURM starts the wait (`wait4switch_start`) the first time the topology plugin evaluates the job for placement. The sim starts it at submit (`job_queue.py:1029`) and, for initial-queue jobs, at the resubmit time (DR11). |
+
+### 4.6 Cancellation
+
+| Item | Verdict | SLURM source | Detail |
+|---|---|---|---|
+| Early cancellation (open lead) | **out of scope (research decision)** | — | SLURM cancels when `scancel` arrives. The question is how to replay a cancel time that the trace recorded for a job the sim may start earlier than reality did. Cancelling as soon as the job could start (current code) shortens the queue relative to reality, as the previous maintainer's comment notes. Cancelling only at the recorded time lets the job start first. That is the maintainer's choice; I'd suggest cancelling at the recorded time while pending, and running the job if the sim starts it first. Unreachable today (DR1, DR12). |
+| DR12 (new) `Cancelled` is never set | **bug, latent** | — | `data_reader.py:884-886` sets `Cancelled` only when `row.AllocNodes != 0` is False. `AllocNodes` is read as **str** (4,202,533 `str` and 154 `float` values in the dump), and `"0" != 0` is True, so `Cancelled` is `None` for every job. The cleaning filter compares against both `"0"` and `0`. Even the rows the CANCELLED branch keeps (4,940 CANCELLED rows with `Start == End` in the whole dump, none in the window) would become ordinary jobs with zero runtime. This is a second reason, besides DR1, why no job is ever cancelled. Fix with DR1: compare numerically (`pd.to_numeric`). Changes output: yes once DR1 is fixed; no in this window. |
+
 ### S-list — system-specific code (inventory in progress)
 
 | Where | What | Proposed |
@@ -760,12 +834,9 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 - **Early cancellation** (`controller.py:1069`, `:1193`): a job with any
   recorded cancel time is cancelled as soon as it could start, even if its
   real cancel time is later. A comment by a previous maintainer questions
-  this (queues would be shorter than reality). Moot for this data (DR1),
-  but it matters once DR1 is fixed. Phase 4 item.
-- **Partition-failed node withholding** in `_sched_main`: when a job can't
-  start, all nodes of its partition are withheld from lower-priority jobs
-  in overlapping partitions. I believe this matches SLURM's
-  `fail_by_part`/`avail_node_bitmap` logic; to verify in phase 4.
+  this (queues would be shorter than reality). Phase 4.6: not a SLURM
+  question; a research decision for triage. Unreachable today (DR1, DR12).
+- ~~Partition-failed node withholding~~: matches SLURM (phase 4.2).
 - **Rack as switch proxy**: `max_switch_nodes`/`max_switch_wait` group
   nodes by `node.rack` (first 5 chars of the name, an HPE Cray cabinet).
   SLURM's `--switches` uses `topology.conf` leaf switches. Fidelity and
