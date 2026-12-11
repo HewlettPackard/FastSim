@@ -1107,8 +1107,9 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     fixed in #16;
   - I1b (#16's note): the pause handler's abort branch called `sys.exit`
     without `import sys` in `controller.py`; fixed in #16 by the I1 move;
-  - #16's note also records that the interactive shell's `step` command
-    needs a `_step_lock` nothing defines (always unavailable); no issue.
+  - the inspector's `step` command never worked (it needed a `_step_lock`
+    nothing defines, and `_step` doesn't advance the clock); removed in
+    #16, with a design for building it later in #16's note.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

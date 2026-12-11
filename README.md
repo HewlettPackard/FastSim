@@ -321,9 +321,6 @@ Simulation helpers (domain-specific):
   Show recent wait-reason entries for the first `COUNT` queued jobs (optionally filter by partition name). This is useful for answering “why isn’t this job starting?”
 - `last_skip [partition]`  
   Print the most recent skip reason for each queued job (optionally filtered to a partition).
-- `step [N]`  
-  Execute `N` internal controller `_step()` iterations while staying in the inspector, then return.  
-  This is only available if the controller exposes a thread-safe `_step_lock` (see below).
 
 Exit:
 - `resume` / `exit` / `quit` / `q`  
@@ -373,21 +370,6 @@ These examples assume you’re at the root (`/`).
 - The inspector is designed for read-only exploration, but you are interacting with live objects. Avoid mutating data structures from the shell unless you know exactly what you’re doing (FastSim doesn’t guard state against manual edits).
 - `cat` can print very large objects. Prefer `ls` → `cd` into something smaller before printing.
 - Sets are shown as indexed children in `ls`, but their order is not guaranteed.
-
----
-
-### About `step` (manual stepping inside the inspector)
-
-The `step` command calls `Controller._step(...)` repeatedly while you stay paused. This is mainly useful in threaded modes (like the ZMQ server mode), where you want to advance the simulation a small number of ticks and immediately re-inspect state.
-
-Requirements:
-- The controller must expose a thread-safe lock named `_step_lock` (a `threading.Lock`), and the normal run loop should honor it.
-
-If `_step_lock` is missing, the inspector will print:
-- `Controller has no _step_lock; step unavailable.`
-
-If you don’t need manual stepping, you can ignore this feature entirely — the rest of the inspector works without it.
-
 
 ---
 

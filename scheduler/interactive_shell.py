@@ -45,7 +45,6 @@ import cmd
 import inspect
 import pprint
 import shlex
-import threading
 from typing import Any, List, Tuple, Dict
 
 PP = pprint.PrettyPrinter(compact=True, width=100)
@@ -248,27 +247,6 @@ class InteractiveShell(cmd.Cmd):
         print(f"Time={self.ctrl.time}  "
               f"Running={len(self.ctrl.running_jobs)}  "
               f"Queued={len(self.ctrl.queue.queue)}")
-
-    def do_step(self, arg):
-        """
-        step [N] – execute N internal _step() iterations then return.
-
-        Requires Controller to expose a thread-safe `_step_lock`.
-        """
-        n = int(arg or 1)
-        lock: threading.Lock | None = getattr(self.ctrl, "_step_lock", None)
-        if lock is None:
-            print("Controller has no _step_lock; step unavailable.")
-            return
-        for _ in range(n):
-            self.ctrl.paused = False
-            lock.acquire()
-            try:
-                self.ctrl._step(False, None, False, False)
-            finally:
-                lock.release()
-            self.ctrl.paused = True
-        print(f"Executed {n} manual step(s).")
 
     # resume / exit
     def do_resume(self, _):

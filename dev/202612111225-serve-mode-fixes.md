@@ -5,7 +5,9 @@
 - **Scope:** Findings C1, SV1 and I1 from `dev/202612101234-codebase-audit.md`,
   plus three found while fixing them: SV2 (a GET beyond the buffer hangs),
   SV3 (slices are stamped with the next step's running set) and I1b (the
-  abort branch of the pause handler had no `import sys`). Issue #16.
+  abort branch of the pause handler had no `import sys`). Also removes the
+  inspector's never-working `step` command, with a design for building it
+  later. Issue #16.
 
 ## Background
 
@@ -192,14 +194,63 @@ Full suite: 73 tests, under a second.
   2024-09-01 to 09-04) run from a clean worktree of the branch at 9f2bd99.
   Compared with `scripts/compare_results.py` against
   `results/baseline_5808717.pkl`: identical, 39,620 rows × 37 columns.
+  The later removal of `step` touches only the inspector, which a run
+  enters only on Ctrl-C, so it can't change the baseline.
 - `python -m pytest`: 73 passed.
+
+## Removed: the inspector's `step` command (wanted again later)
+
+Decided in review (2026-12-11): remove it now, and document it so it can
+be built properly later. The maintainer expects it to be valuable.
+
+**What it was meant to do.** In the pause-time inspector (Ctrl-C during an
+offline run), `step [N]` was to advance the simulation N steps while
+staying paused, so the state can be re-inspected after each step. For
+example: watch one job move through the queue, or see what a single
+backfill pass does.
+
+**Why it never worked** (since the first public commit, 652b7dd):
+
+1. `do_step` required `Controller._step_lock` and returned with
+   "Controller has no _step_lock; step unavailable." when it was missing.
+   Nothing ever defined it.
+2. Even with a lock it would have done the wrong thing. It called
+   `_step(False, None, False, False)`, but `_step` does not move the clock:
+   `run_sim`'s loop picks the next event time and the scheduler and
+   backfill flags before each call. A manual step would have re-run the
+   current instant with the main scheduler, backfill and fairshare off.
+3. The README called it "mainly useful in … ZMQ server mode", but serve
+   mode has no pause handler, so the inspector never opens there.
+
+Removed: `InteractiveShell.do_step`, its unused `threading` import, its
+entry in README's inspector command list, and README's "About `step`"
+section.
+
+**How to build it later.**
+
+- Move the per-iteration logic out of `run_sim` into a method, say
+  `Controller.advance()`, that does one full iteration. It picks the next
+  time and the flags, calls `_step`, and does the post-step bookkeeping
+  (`step_cnt`, planned/idle node sets, the sreport line, checkpoint).
+  `run_sim` becomes a loop over `advance()` plus the stop conditions.
+- The scheduling clocks are now locals of `run_sim`: `next_bf_time`,
+  `next_bf_sleep`, `next_sched_time`, `previous_small_sched`,
+  `small_sched_waiting_time`, `next_fairtree_time`. They move to the
+  controller (or a small clock object it owns), so that a step taken from
+  the shell leaves the loop in the right state when it resumes.
+- No lock is needed in offline mode. The inspector runs inside
+  `run_sim`'s loop on the same thread, and the loop is blocked in
+  `cmdloop()` while the shell is open. The shell's `step N` calls
+  `advance()` N times, stopping early if the run ends.
+- Serve mode has no inspector. Using it there would need a pause hook
+  between the sim thread and a console, and only then a lock. Leave that
+  until someone needs it.
+- Verification: the refactor is a pure extraction, so the baseline must
+  be byte-identical. Add a test that pauses, steps N, resumes, and gets
+  the same job history as an uninterrupted run (determinism).
 
 ## Observations (not fixed here)
 
-- The interactive shell's `step` command needs `Controller._step_lock`,
-  which nothing defines, so it always prints "step unavailable". README
-  ("About `step`") describes it as useful in serve mode, where there is no
-  pause handler at all. Recorded here; no issue yet.
 - The slice protocol has no way to ask for the last slice without knowing
   it. A client finds the end by requesting past it and reading the error.
   HEALTH's `latest_t` and `closed` give the same answer. Left as is.
@@ -207,3 +258,4 @@ Full suite: 73 tests, under a second.
 ## Follow-ups
 
 - None required for #16.
+- Inspector `step` command: wanted later; design above. No issue yet.
