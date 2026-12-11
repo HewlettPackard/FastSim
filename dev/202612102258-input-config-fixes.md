@@ -216,7 +216,9 @@ whatever its QOS. All Kestrel partitions set `QOS=`.
 2. **Baseline:** `configs/kestrel_baseline_conf.yaml` (2024-09-01 →
    09-04) on this branch vs `results/baseline_5808717.pkl` (master; no
    `scheduler/` change between 5808717 and ff14517), with
-   `scripts/compare_results.py`: RESULT_PENDING.
+   `scripts/compare_results.py`: **IDENTICAL**, 39,620 rows × 37 columns.
+   Run twice: once from the working tree, once from a clean worktree of
+   the branch head (2f4849d, code unchanged since).
 3. **Tests:** `python -m pytest`: 62 passed. The partition-QOS test was
    checked against the old behaviour (partition QOS forced back to
    `normal`): it fails there.
