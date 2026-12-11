@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** In progress — phases 1–2 done; phase 3a done; phase 3b next
+- **Status:** In progress — phases 1–2 done; phases 3a and 3b done; phase 3c next
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -543,6 +543,125 @@ index), keeping `uniq_id` last for determinism. Changes output: yes.
 | PT3 | `Node.bf_free_blocks_start` is unused, and the `interval_times` comment describes an abandoned design. | hygiene | read | no |
 | PT4 | **`node.free` lead resolved, not a defect.** `free` means "up, unreserved and idle", and the setters keep that consistent. A node going down never has a running job, because `_check_down_nodes` swaps or ends the job before `set_down` (`controller.py:1929`), so `set_up` setting `free = True` is safe. `free` drives only the idle/planned counts in the status line, the sreport log and the hourly table, never scheduling; idle reserved nodes are reported in their own column. | — | read | — |
 
+## Phase 3b: input pipeline review (`data_reader.py`, `config.py`, configs, README)
+
+Read in full. Aggregate checks ran on the raw dumps with a scratch probe that
+reads them exactly as `data_reader` does (`dr_probe.py`, counts only). There
+were also two small repros (HPE modes, `get_config` reuse) and one
+counterfactual run. "Window" means the baseline window 2024-09-01 →
+2024-09-04 in the considered partitions.
+
+#### R7 — `default_queue_depth` is never read from slurm.conf (`wrong-result`, confirmed)
+
+`config.py` strips the `SchedulerParameters=` prefix with
+`line.lstrip(param + "=")`. `lstrip` removes a **set of characters**, not a
+prefix, so it also eats the leading letters of the first sub-parameter when
+they are in that set. Kestrel's line begins `default_queue_depth=10750`;
+`d` and `e` are stripped, the value is stored as `fault_queue_depth`, and the
+sim keeps the built-in 100. Confirmed by loading the baseline config:
+`default_queue_depth` 100, `fault_queue_depth` 10750. Any slurm.conf whose
+first entry starts with one of `S c h e d u l r P a m t s` loses that entry
+the same way. The depth is used for event-triggered passes
+(`controller.py:750`). Counterfactual with `default_queue_depth: 10750`:
+7,960 of 39,593 common jobs (20%) change start time, almost all by seconds
+(p95 0.1 h); mean wait is 5.140 → 5.142 h; `resub_*` rows go from 38 to 52.
+Small here, because periodic passes and backfill do most of the starting.
+- Fix: `line.split("=", 1)[1]`, or `removeprefix`.
+- Changes output: yes, small in this window.
+
+#### R8 — Jobs still pending at `sim_end` are dropped, including 29% of the initial queue (`wrong-result`, confirmed by data)
+
+After building the initial state, `data_reader.py:729` keeps only
+`Start <= sim_end`. Non-initialize mode selects `Start.between(sim_start,
+sim_end)` (`:731`). Both select jobs on their **outcome**: a job that really
+waited past the end of the window is not simulated at all. In the window:
+- 8,606 jobs were really queued at `sim_start`; **2,477 (29%)** of them
+  started after `sim_end` and are dropped.
+- 141 jobs submitted inside the window are dropped for the same reason.
+
+These are exactly the longest-waiting jobs. The simulated queue is shorter
+than the real one from the first step, so waits are biased low, and the jobs
+that waited longest in reality are never compared. Fix: keep every job
+submitted by `sim_end` and run until they finish, or stop at `sim_end` and
+treat unfinished jobs as right-censored in the metrics. Changes output: yes,
+likely large (not yet measured).
+
+#### R9 — Jobs running at sim start keep their full time limit (`wrong-result`, confirmed)
+
+Initialization shortens these jobs' `Elapsed` to the time remaining
+(`:724`), but leaves `Timelimit` unchanged. All 1,607 such jobs in the
+baseline output have `endlimit = sim start + full reqtime`. Their real limit
+expired earlier by the time they had already run: median 9.5 h, mean
+14.7 h, max 38.3 h. Backfill plans around `endlimit`, so it sees these nodes
+as busy for longer than they can be, which suppresses backfill early in the
+window. Fix: `reqtime = Timelimit − (sim_start − Start)`. Changes output: yes.
+
+#### R10 — Node events that began before sim start are replayed in full from sim start (`wrong-result`, confirmed by data + read)
+
+`get_node_events` keeps events with `TimeEnd >= sim_start` and sets
+`Duration = TimeEnd − TimeStart` (`:124`). The controller brings a node down
+at the first step at or after `TimeStart`, with `up_time = self.time +
+duration` (`controller.py:1926`). So an event that began before the window
+keeps the node down for an extra `sim_start − TimeStart`. In the window:
+- 38 events on 38 nodes; extra down time median 38.4 h, max 16.3 days;
+- 9 of those nodes were really back up before `sim_end`;
+- 35 stay down past `sim_end` in the sim (≈ 1.5% of the 2,314 nodes for the
+  whole window).
+
+Fix: clip to the window: start at `max(TimeStart, sim_start)` and end at
+the real `TimeEnd`. Changes output: yes.
+
+#### C4 — Most ARCHER2/LUMI modes crash (`crash`, confirmed)
+
+Repro calls `handle_hpe_specific_features` with string node IDs, as every
+node ID now is:
+
+| Setting | Result |
+|---|---|
+| `nodes_down_in_blades: True` | `TypeError` (integer arithmetic on node names, `:995-998`) |
+| `hpe_restrictlong_sliding_reservations: "dynamic+%extra"` | `TypeError` (same, `:1138`) |
+| a file path, or comma-separated paths | `TypeError: set expected at most 1 argument` (misplaced parenthesis, `set(convert_nodelist_to_node_nums(...), self.system)`, `:1175`, `:1219`, `:1251`) |
+| any path containing `-` | the value is split as `<mode>-<hours>` (`:1049`), so `ValueError` or a wrong path |
+| `"dynamic"` | runs, but `nid in hpe_restrictlong_nids` (`:1072`) tests a node name against a dict keyed by time, so the intended skip never happens |
+
+Shipped configs that use the crashing modes: 9 path-valued, 1
+`dynamic+%extra`, 2 `nodes_down_in_blades: True` (all in the ARCHER2/LUMI
+config folders, whose paths point to personal directories anyway; see
+D-list). These modes have not run since node IDs became strings. That
+weighs towards "remove" in the S-list decision. Changes output: no.
+
+#### FD1 — DRAIN is modelled as a hard failure (`fidelity-divergence`, confirmed by data)
+
+`get_node_events` maps every state containing `DRAIN` to `DRAIN` and
+everything else to `DOWN`. The controller then handles both identically: a
+running job on the node is swapped, shrunk or split into `resub_*` (ND1). In
+SLURM a draining node finishes its running jobs and only stops accepting new
+ones. In the window, **955 of 978 events are DRAIN types** (`DRAIN`, `DRAIN$`,
+`DRAIN*`); 22 are DOWN, and 1 is INVAL, which is also mapped to DOWN. So
+nearly all of the ND1 eviction machinery, and the `resub_*` rows, exist
+because drains are modelled as failures. The README says "Drain events are
+simulated in a conventional way". Fix: for DRAIN, block new starts on the
+node and let the running job finish; keep the swap/split path for real DOWN
+events, if at all. `DRAIN*` (not responding) may need to count as DOWN.
+Changes output: yes.
+
+| ID | Finding | Category | Evidence | Output change |
+|---|---|---|---|---|
+| DR1 | **Jobs cancelled while pending are all dropped.** 17,574 of the 49,566 window submissions (35%) were cancelled before starting. sacct writes their `Start` as `None`, which pandas reads as NaN, and `Start.notna()` (`:675`) drops them. The branch meant to keep them (`CANCELLED & Start == End`) matches none (it fits other sacct versions). Effect: their queue time is missing (priority competition, `MaxSubmitPU` counts, backfill plans held for top-priority pending jobs); `Cancelled`/`jobs_to_cancel` never run. Resolves the "cancelled jobs" lead; the early-cancellation lead is moot for this data but still applies when the data has `Start == End`. | wrong-result | confirmed (counts) | yes |
+| DR2 | **`shared` partitions are excluded by `considered_partitions` (config), not by cleaning.** Their 64 nodes are disjoint from standard/short/long and overlap only `csc` (no `csc` jobs in the window), so leaving them out removes no load from the simulated nodes here. Resolves the F3 sub-question. GPU partitions are likewise out of scope. | — | read | — |
+| DR3 | **Deleted associations reach the fairshare tree** (F2): `slurm_dump.sh:8` and `slurm_dump_anon.sh:35` dump `withDeleted`, without a deleted flag, and nothing filters. Fix: dump without `withDeleted`, or keep only assocs active in or before the window. | fidelity-divergence | read | yes |
+| DR4 | Event filter: `TimeEnd >= sim_start` compares strings (fine for ISO times). An open event's `TimeEnd = "Unknown"` passes the filter and then crashes `to_datetime` (none in this dump). There's no upper bound, so 11,089 events after `sim_end` are loaded for nothing. | hygiene (latent crash), performance | confirmed (counts) | no |
+| DR5 | **ND3 is latent:** no same-node overlapping events in this dump. `merge_adjacent_down_events` merges only exactly adjacent events with the same state, so overlaps would survive if present. | — | confirmed (counts) | no (this data) |
+| DR6 | R6 root cause confirmed at `:880`. Also: the supplementary-reservation merge runs on `JobID` **before** JobIDs are cast to `str` (`:868` vs `:889`), and `read_csv` gives mixed types (3.58M `str`, 623k `int`, 154 `float`), so int-typed IDs can't match. The supplementary file's `array_pos` (959 rows) is ignored, so array elements never match. In this window: 81 matches whichever way it's keyed, so latent here. | wrong-result | confirmed (counts), latent | no (this window) |
+| DR7 | Heterogeneous JobID `A+B` becomes `str(A+B)` (`:894`), which can collide with a real job ID. 4 het rows in the window, 0 collisions. README says het jobs are unsupported. | hygiene | confirmed (counts) | no |
+| DR8 | Parsers with latent gaps: `timelimit_str_to_timedelta` has no `UNLIMITED` or `MM:SS` case (raises `UnboundLocalError`; every value in this dump is `HH:MM:SS` or NaN). Array expansion ignores `:step` ranges. `get_sbatch_cli_arg` treats a NaN `SubmitLine` as truthy and raises `AttributeError`, and after a boolean flag it keeps scanning into the script's own arguments. | hygiene | read + counts | no (this data) |
+| DR9 | slurm.conf node/partition parsing: `feature=` doesn't match the NodeName keyword `Features=`. NodeSet `Nodes=` and partition `Nodes=ALL` aren't supported, and continuation lines aren't handled. A partition with no `QOS=` gets QOS `normal` as its partition QOS (SLURM: none). Kestrel uses none of these, so it's unexercised. | fidelity-divergence (latent) | read | no (this site) |
+| DR10 | Per-node `iterrows` over all events and reservations (`:422`, `:437`, O(nodes × rows)), plus row-wise `apply` throughout cleaning (part of the 11% init cost). | performance | read (profile) | no |
+| CF1 | **`get_config` mutates the module-level `defaults` dict**, so a second config loaded in the same process inherits the first slurm.conf's values for keys it doesn't set. Reproduced: `bf_interval` 30 s fresh, 99 s after first loading a config whose slurm.conf sets 99. Matters for serve mode, notebooks and tests. Fix: copy `defaults` per call. | wrong-result | confirmed (repro) | no (single-run CLI) |
+| CF2 | `defer`, `bf_continue` and `JobRequeue` are parsed and never read; the behaviour is hard-coded (always "defer", L2; `bf_queue` always cleared, B3). Their built-in defaults (`defer` and `bf_continue` True) differ from SLURM's (both off), and Kestrel sets `bf_continue` but not `defer`. Phase 4: what not deferring means for submit-time scheduling. | fidelity-divergence | read | yes, if honoured |
+| CF3 | slurm.conf time values are parsed as `days-hours` only. `HH:MM:SS` forms raise, keys are case-sensitive (slurm.conf isn't), and an inline `#` comment would break `int()`. | hygiene (latent) | read | no |
+| CF4 | Docs drift. Not in `default_conf.yaml`: the power keys, `supplementary_resv`, `predicted_power`/`predicted_runtime`, `Pmin`/`Pmax` (unused, C3). README errors: "Drain events are simulated in a conventional way" (FD1); `approx_excess_assocs` "trims unused associations" (ignored, F6); `nodes_down_in_blades` and the sliding-reservation option (crash, C4); power-aware section (C3). README Limitations should add DR1 and R8. The comment "Priority weight defaults are set to ARCHER2 defaults" is stale (all defaults are 0). `slurm_dump_anon.sh:85` hard-codes event dates. | hygiene | read | no |
+
 ### S-list — system-specific code (inventory in progress)
 
 | Where | What | Proposed |
@@ -551,8 +670,9 @@ index), keeping `uniq_id` last for determinism. Changes output: yes.
 | `partition.py:213` | rack = first 5 chars of node name; used as the switch unit for the same-rack wait in all three schedulers (MS1) | leaf switches from `topology.conf`, or a config mapping; only for jobs that request `--switches` |
 | `job_queue.py:491-495` | ARCHER2: every job in QOS `short` without a reservation is put in reservation `shortqos` (applies to any system with a QOS named `short`; none on Kestrel) | config (QOS → reservation map) or plug-in |
 | `priority_sorters.py:206` | job-size factor capped at a literal 256 nodes (R5) | remove; use `nodes / total_nodes` or the configured SLURM variant |
+| `data_reader.py:744-754` | ARCHER2 accounting fix: user `00:00:00` reassigned to the other user of a two-user account | config flag or remove |
 | `data_reader.py:189` | any reservation with "repair" in its name is impromptu | config only (`impromptu_reservation_names`, or a pattern) |
-| `data_reader.py` (≈400–470, 983–1100), `controller.py:2121` | HPE/ARCHER2 sliding reservations | plug-in or remove (decide after inventory) |
+| `data_reader.py` (≈400–470, 983–1342), `controller.py:2121` | HPE/ARCHER2 sliding reservations and LUMI blade-down grouping; most modes crash today (C4) | plug-in or remove (decide after inventory; C4 favours remove) |
 | `configs/hpe_configs/` | 11 ARCHER2 configs | depends on the row above; also see data-policy |
 
 ### D-list — data policy (CONTRIBUTING §5)
@@ -568,16 +688,14 @@ Both are already in public history; to be triaged.
 Noted while reading `_sched_main`, `_sched_reservations` and
 `_check_down_nodes`; to be resolved in phases 3–4:
 
-- **Cancelled jobs are absent from the results.** Partly resolved (3a.3):
-  no job in this window ever carries a cancel time into the simulator
-  (`jobs_to_cancel` is never populated), so data cleaning must drop them or
-  null `Cancelled` (3b: find where). Still true by construction:
-  `job_history` is appended only in `_end_job`, so if cancellations did
-  happen, those jobs would never reach the output.
+- ~~Cancelled jobs are absent from the results~~: resolved in 3b (DR1).
+  Jobs cancelled while pending never enter the sim; `job_history` would
+  also miss them, since it is appended only in `_end_job`.
 - **Early cancellation** (`controller.py:1069`, `:1193`): a job with any
   recorded cancel time is cancelled as soon as it could start, even if its
   real cancel time is later. A comment by a previous maintainer questions
-  this (queues would be shorter than reality). Phase 4 item.
+  this (queues would be shorter than reality). Moot for this data (DR1),
+  but it matters once DR1 is fixed. Phase 4 item.
 - **Partition-failed node withholding** in `_sched_main`: when a job can't
   start, all nodes of its partition are withheld from lower-priority jobs
   in overlapping partitions. I believe this matches SLURM's
@@ -592,7 +710,9 @@ Noted while reading `_sched_main`, `_sched_reservations` and
   "starting on a DRAIN node" against the raw events. The runtime harness
   saw no running job on a down node, so these are probably swap artifacts,
   or come from the simulator's merging/rewriting of down schedules
-  (`data_reader.py:1001-1039`). To explain.
+  (`data_reader.py:1001-1039`). The likelier cause is L1: events are
+  processed at the next step, up to ~32 s late, so a job can start on a node
+  in that gap. To confirm in phase 4 if it matters.
 - ~~Main-loop timing~~: resolved in 3a.1 (no defect).
 - `_print_stats` rate-limits by hour-of-day (`self.time.hour`), so a time
   jump of exactly N days skips a print; cosmetic.
@@ -600,21 +720,24 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 
 ## Next
 
-- Phase 3b (`data_reader`, `config`, configs, README). Open 3b checks noted
-  above: where cancelled jobs are dropped; whether overlapping down events
-  survive cleaning (ND3); the R6 root cause at `data_reader.py:868-879`; the
-  `initialize` start time vs the `sim_start` filters; where `shared`
-  partition jobs are dropped (F3); whether deleted associations reach the
-  fairshare tree (F2).
-- Phase 3c checks noted above: post-processing merging of `resub_*` rows
-  (ND1); which submit time the metrics use (Q8); C1 in serve mode.
+- Phase 3c (`main.py`, `post_process.py`, `plotting.py`,
+  `interactive_shell.py`, `aux_funcs.py`, `logging_setup.py`, `scripts/`):
+  post-processing merging of `resub_*` rows (ND1); which submit time the
+  metrics use (Q8); C1 in serve mode; CF1 in serve mode; how metrics treat
+  the window edges (R8).
+- R8 and R9 are likely the largest output changes found so far and haven't
+  been measured. Measure them in the fix phase (or earlier, if the
+  maintainer wants the size before triage).
 - Maintainer decisions so far: R1 → Option A (dump reservation
   flags/users/accounts); MS1 → make the same-rack wait configurable, with
   per-job `--switches` parsing as a separate issue.
-- Scratch probes used in 3a (session scratchpad, not committed): backfill
-  probe (B1 stats), queue/QOS end-of-run probe, fairshare tie probe,
-  `job_queue` repro script, an R1-fixed scratch copy of `scheduler/`, and a
-  `max_switch_wait: 0` config variant. Their methods and results are
+- Scratch probes used in 3a and 3b (session scratchpad, not committed):
+  backfill probe (B1 stats), queue/QOS end-of-run probe, fairshare tie
+  probe, `job_queue` repro script, an R1-fixed scratch copy of `scheduler/`,
+  a `max_switch_wait: 0` config variant, the priority tie-order count (P1),
+  the raw-dump probe (`dr_probe.py`: window accounting, cancelled, init
+  state, events, merge), the HPE-mode repro (C4), the `get_config` reuse
+  repro (CF1), and a `default_queue_depth: 10750` config variant (R7). Their methods and results are
   recorded above; recreate them from these descriptions if needed.
 - The audit tools are in `scripts/` and ship in the audit PR together with
   this note (decided 2026-12-10, instead of a separate PR, so they don't live
