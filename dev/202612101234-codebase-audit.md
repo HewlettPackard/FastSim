@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** In progress — phases 1–4 done; phase 5 (triage) next
+- **Status:** In progress — phases 1–4 done; phase 5 (triage) drafted, awaiting maintainer review
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -861,6 +861,178 @@ Result: **all 7 are output artifacts of node swaps.** L1 is not the cause, and t
 
 The first two are already in public history; all are to be triaged.
 
+## Phase 5: triage
+
+Findings are grouped into draft fix issues **T1–T29**, plus the existing
+#13. T-numbers are draft IDs only. Once the issues are opened, the table
+gets their GitHub numbers. The drafts are high-level per AGENTS.md: they
+cite finding IDs and this note, and the detail stays here. Nothing is
+opened until the maintainer has reviewed the drafts.
+
+### Rules for the fix phase
+
+- **Tier 1, schedule byte-identical.** Crashes, latent bugs, hygiene,
+  performance and output-schema work. Each PR is verified with
+  `compare_results.py` against the current baseline. If a tier-1 PR turns
+  out not to be byte-identical, the change that moved the output is split
+  into its own tier-2 PR. Some tier-1 PRs change output columns or
+  figures but not the schedule (T3, T11, T12). Those verify that the
+  schedule columns are identical and describe the column change.
+- **Code the baseline never runs.** Phase 1 coverage lists reservations,
+  power priority, QOS holds, cancellation and the HPE modes. A
+  byte-identical baseline proves nothing there, so fixes in those paths
+  come with tests built from the audit repros. Recommended: add pytest in
+  the first fix PR (CONTRIBUTING says a test suite is planned). Two more
+  baselines join when their features first run: a reservation baseline
+  after T26 and a power-weighted baseline after T6.
+- **Tier 2, behaviour-changing: one PR per change.** An issue may bundle
+  related changes. Each one still lands in its own PR with its delta
+  measured; earlier PRs say "Part of #N" and the last one closes the issue.
+  That keeps one change per squash commit on master. After each tier-2
+  merge, master's output becomes the new baseline.
+- **Standard delta report** (`scripts/delta_report.py`, added with T13 and
+  reused afterwards). Jobs are matched by `uniq_id`. The report gives:
+  - mean, median and p95 wait (`start − submit`) over original jobs
+    (`resub_*` excluded) and over all rows;
+  - the number of jobs whose start changed;
+  - the `resub_*` count;
+  - multi-rack placements;
+  - jobs added or removed.
+
+  Deltas depend on the order fixes land in, so each report names the
+  baseline commit it was measured against.
+- **Before the first fix PR:** add the no-system-specific-code rule to
+  AGENTS.md and CONTRIBUTING (attached to T1).
+
+### Draft issues
+
+Tier 1 (schedule byte-identical):
+
+| Draft | Title (short) | Findings | Output change | Depends on | Decision needed |
+|---|---|---|---|---|---|
+| T1 | Crashes and latent errors in input parsing and config loading; no-system-specific-code rule; pytest | Q4, M2, DR4, DR8, AX1, CF1, CF2 (built-in defaults), CF3, DR9 | none expected; DR8's flag-scan fix to be verified | — | pytest yes/no |
+| T2 | Serve mode crashes on its first step and reports a normal end | C1, SV1, I1 | none | — | — |
+| T3 | pandas 3 breaks `ignore_in_eval` and the wait figures; pin dependencies | R6, PL1, Q11 (`None` values) | `ignore_in_eval` column, end-of-run summary, figures; schedule identical | — | — |
+| #13 | (existing) Output paths outside the repo; add PP4 by comment | #13, PP4 | none | — | — |
+| T4 | Job-queue holds, dependencies and limits | Q1, Q2, Q3, Q5, Q9 | none in baseline (latent); tests | — | — |
+| T5 | Latent crashes and input errors in reservation handling | C2, B4, DR6 | none in baseline (latent); tests | — | — |
+| T6 | Power-aware priority cannot be enabled | C3 | none for existing runs; enables the feature; power baseline | — | weight source |
+| T7 | Remove system-specific code from `scheduler/` | S-list (except rack, T23, and the 256 literal, T18), C4, `configs/hpe_configs/` | none (Kestrel config gains the moved settings) | T1 (rule) | HPE modes: remove or plug-in |
+| T8 | Dump scripts and data policy | SC1, SC2, DR3 (dump side), D-list, hard-coded dates, site path | none (scripts) | — | history rewrite |
+| T9 | Hygiene and docs drift | L5, RS3, I2, I3, Q11 (rest), F6, PT3, DR7, CF4, IS1, main-loop `min()` fold, `_print_stats` hour-of-day | none | — | — |
+| T10 | Behaviour-preserving speed-ups | main-loop bookkeeping, per-step I/O, P3, B9, Q12, MS3, F7, PT2, DR10, PL2, RS2; B8 after T20 | none | B8 after T20 | — |
+| T11 | Record node swaps in the output; keep the original submit for held jobs | OUT1, Q8 | new output column; `submit` for held jobs (none in baseline) | — | schema (design comment) |
+| T12 | Post-processing metrics | PP1, PP2, PP3, M1, Q8′ | post-processed metrics only | T11 (Q8) | how to report initial-state jobs |
+
+Tier 2 (behaviour-changing; one PR per finding):
+
+| Draft | Title (short) | Findings (one PR each) | Delta so far | Depends on | Decision needed |
+|---|---|---|---|---|---|
+| T13 | `default_queue_depth` lost when parsing SchedulerParameters; delta report tool | R7 | measured (3b): 20% of starts move, mostly by seconds; mean wait 5.140 → 5.142 h | — | — |
+| T14 | Initial state at sim start | R9, R10 | not measured | — | — |
+| T15 | Jobs still pending at `sim_end` are dropped | R8 | not measured (likely large) | T12 (metrics) | run to completion or censor |
+| T16 | Node-down shrink/terminate leaks QOS quota, power and energy | R3 | harness: quota and power drift (3a) | — | — |
+| T17 | Fair Tree ties | R4 (bug), F4, F5 | not measured (R4 likely large) | — | F4 is a divergence |
+| T18 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | not measured | — | normalisation |
+| T19 | Equal-priority tie order | P1, P4, P2 (optional) | P1 inversions measured (3a.5) | — | — |
+| T20 | Backfill correctness and `bf_continue` | B1, B5, B6, B3 | B1 counts (3a.2); B3 not measured | — | B3 is a divergence |
+| T21 | When scheduling passes run | L2, L3, L1 | not measured | T1 (config) | — |
+| T22 | SchedulerParameters limits not modelled | L4 | — (feature) | T21 | priority vs other work |
+| T23 | Make the same-rack wait configurable | MS1 (decided), PT1, MS2, wait clock (4.5, DR11) | `max_switch_wait: 0` measured (3a.1) | — | default mode |
+| T24 | Honour per-job `--switches` | MS1 follow-up, 4.5 dragonfly rule | — (feature) | T23 | — |
+| T25 | Jobs cancelled while pending never enter the sim | DR1, DR12, early cancellation | not measured (35% of window submissions) | T4 (Q2) | early-cancellation policy |
+| T26 | Reservations active at sim end are dropped | R1 + Option A (decided), `initialize` start filter | partial (3a.3: mean 5.14 → 5.81 h, machine-wide reservation excluded) | T5, new dumps | — |
+| T27 | Reservation jobs ignore their partition and fall back to general nodes while the reservation is active | R2, RS1 | not measured | T26 | expired-reservation hold path |
+| T28 | DRAIN is modelled as a hard failure | FD1, FD1′, ND1, ND2, ND3 | not measured | T16 | drain/down model |
+| T29 | Fairshare starting state | F1, F2/DR3 (filter side) | not measured | T8 (DR3 dump side) | seeding or warm-up |
+
+Why T27 waits for T26: with R1 unfixed, a job's reservation has no
+nodes. Flipping R2's condition would then keep the 19 baseline
+reservation jobs pending while their reservation is still "active", which
+runs past the window. They would vanish from the output (Q2's
+termination rule) instead of running.
+
+**Proposed tier-2 order.** Clear bugs first, smallest and most isolated
+first. Divergences come after, once their decisions are made.
+1. Bugs:
+   - T13 (R7)
+   - T14 (R9, then R10)
+   - T16 (R3)
+   - T17 (R4)
+   - T18 (R5)
+   - T20 (B1, B5, B6)
+   - T15 (R8)
+   - T25 (DR1)
+   - T26 (R1)
+   - T27 (R2)
+2. Divergences:
+   - T19
+   - T17 (F4, F5)
+   - T20 (B3)
+   - T21
+   - T23 (wait clock)
+   - T28
+   - T29
+   - T24
+   - T22
+
+R8, DR1 and R1 change which jobs and reservations are simulated, so the
+largest shifts come from them. Running them after the engine bug fixes
+keeps the engine fixes' deltas comparable with the audit's numbers.
+
+### Findings with no issue
+
+- **No action (match SLURM or not a defect):** B2, B7, ND4, PT4, DR2,
+  RS4. DR5 is covered by ND3 in T28.
+- **Deferred divergences.** No issue unless the maintainer wants one:
+  - Q6, stale sort between length changes (small);
+  - Q7, the job QOS's limits are not enforced (non-binding at this site);
+  - Q10, `--begin`, `--nodelist` and `--exclude` are not enforced (a feature);
+  - CF2, the interactive-job `defer` path (needs interactive jobs identified from the submit line);
+  - F3, billing for shared or mixed nodes (matches at this site; revisit if shared partitions are simulated).
+
+  The partition-failed withholding lead matches SLURM, so it needs no issue.
+
+### Decisions for the maintainer
+
+1. **Issue granularity.** Bundled issues, with one PR per behaviour change
+   (above). The alternative is one issue per behaviour change, about 45
+   issues.
+2. **pytest in T1.** Recommended: yes, a minimal suite seeded from the
+   audit repros.
+3. **T6 power weight source.** The YAML `power_weight`, or the site
+   slurm.conf's `PriorityWeightPower`. Phase 4.1 found that
+   `PriorityWeightPower` is not a stock SLURM 24.05 key, so Kestrel's
+   slurm.conf either comes from a patched SLURM or was edited for FastSim.
+   Also: wire up or remove the six `--power_*` CLI flags.
+4. **T7 HPE modes.** Remove, or move to a plug-in. Recommended: remove.
+   Most modes crash, they haven't run since node IDs became strings, and
+   their configs point into a personal directory.
+5. **T8 data already in public history.** Personal paths in
+   `configs/hpe_configs/` and internal reservation names in
+   `configs/kestrel_conf.yaml`. Remove them going forward, or also rewrite
+   history.
+6. **T15 R8.** Keep every job submitted by `sim_end` and either run past
+   the end until the queue drains, or stop at `sim_end` and record pending
+   and running jobs as right-censored. Recommended: censor. Running past
+   the end drains the queue with no new arrivals, which is unrealistic.
+7. **T18 R5.** Normalise by whole-cluster nodes and CPUs from slurm.conf
+   (SLURM's formula, including unsimulated partitions), or by simulated
+   nodes only. Recommended: SLURM's formula.
+8. **T23 default mode.** `all` (current behaviour, byte-identical) until
+   T24 lands. Then decide whether the default becomes `requested`, which is
+   SLURM's behaviour.
+9. **T25 early cancellation.** Cancel at the recorded time if the job is
+   still pending; if the sim started it first, let it run. Recommended:
+   yes (4.6).
+10. **T27 expired-reservation hold path.** Recommended: don't model the
+    hold race; model the purge path only (4.4).
+11. **T28 drain model.** DRAIN stops new starts and running jobs finish.
+    DOWN keeps the swap/shrink/split model (ND1) or kills the job as SLURM
+    does. ND2's perfect-knowledge time limit is decided alongside.
+12. **T29 F1.** Seed initial usage from pre-window trace jobs with decay,
+    or run a warm-up period that metrics exclude.
+
 ## Open leads (not yet findings)
 
 Noted while reading `_sched_main`, `_sched_reservations` and
@@ -890,26 +1062,28 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 
 ## Next
 
-- Phase 4 (SLURM fidelity) is done; results are in "Phase 4: SLURM
-  fidelity" above and in the original findings. Next is **phase 5:
-  triage**. Group the findings into fix issues and draft them for
-  maintainer review before opening anything. Order: crashes and
-  behaviour-preserving fixes first (byte-identical baseline), then each
-  behaviour-changing fix on its own, with its delta measured. Items already
-  known to need their own issue or decision:
-  - per-job `--switches` parsing (MS1 decision), including the dragonfly
-    rule that only a count of 1 is honoured (4.5);
-  - R1 Option A (dump reservation flags/users/accounts);
-  - #13;
-  - adding the no-system-specific-code rule to AGENTS.md/CONTRIBUTING in
-    the first fix PR.
-- Research decisions phase 4 surfaced for the maintainer (not automatic
-  fixes):
-  - whether to model the "held because its reservation expired" path (4.4
-    R2);
-  - early-cancellation policy (4.6);
-  - whether DRAIN should stop being a hard failure (FD1, FD1′);
-  - whether to model interactive jobs' submit-time allocation (CF2 `defer`).
+- Phase 5 (triage) is drafted: plan, tables and decisions in "Phase 5:
+  triage" above. The full issue bodies (T1–T29 and a comment for #13) are
+  in the session scratchpad (`triage/issue-drafts.md`). If that file is
+  lost, regenerate the bodies from the tables. **Waiting on the
+  maintainer** for:
+  - review of the drafts;
+  - the 12 decisions listed there.
+
+  After approval:
+  1. Open the issues and the #13 comment.
+  2. Put the issue numbers into the T-table.
+  3. Tick #14's phase subtasks (3a–5 are still unticked on GitHub).
+  4. Open the audit PR (this note + `scripts/` audit tools, `Closes #14`),
+     so the issues' references to this note resolve on master.
+
+  The no-system-specific-code rule rides with T1 (the first fix PR).
+- The research decisions phase 4 surfaced are folded into the phase 5
+  decision list:
+  - expired-reservation hold path → 10;
+  - early cancellation → 9;
+  - DRAIN → 11;
+  - interactive `defer` → deferred, no issue.
 - SLURM source for phase 4: a shallow clone of SchedMD `slurm-24-05-3-1` in
   the session scratchpad (`slurmsrc/slurm-24.05.3`). Re-clone the same tag to
   recheck any citation.
