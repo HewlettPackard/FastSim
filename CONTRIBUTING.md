@@ -16,11 +16,14 @@ PR → review → merge. One issue per unit of work; everything references the i
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # requirements.txt plus pytest
 ```
 
-There is no automated test suite yet. Verify changes by running the simulator
-against a known config and comparing results (see §4).
+Run the tests with `python -m pytest` from the repository root. They are
+small and use synthetic inputs only, so they need no site data. A test
+suite doesn't replace the baseline comparison: for behaviour-sensitive
+changes, also run the simulator against a known config and compare results
+(see §4).
 
 ---
 
@@ -112,13 +115,16 @@ on `master`.
 A change is "finished" (ready for PR) when **all** of the following hold:
 
 - All issue subtasks are complete.
+- `python -m pytest` passes. Fixes and features in code paths the baseline
+  run never reaches (reservations, holds, dependencies, unusual inputs) add
+  tests under `tests/`, built from small synthetic inputs.
 - Behavioral changes update the relevant docs (README, config comments).
 
-There is no automated test suite yet (planned). Running a simulation is
-expensive, so it is **not** a per-change requirement — reserve the baseline
-comparison below for changes that plausibly affect simulation behavior
-(scheduler/backfill logic, data cleaning, priority calculation), and rely on
-review for everything else.
+Running a simulation is expensive, so it is **not** a per-change
+requirement — reserve the baseline comparison below for changes that
+plausibly affect simulation behavior (scheduler/backfill logic, data
+cleaning, priority calculation), and rely on tests and review for
+everything else.
 
 ### Baseline comparison (for behavior-sensitive changes)
 
