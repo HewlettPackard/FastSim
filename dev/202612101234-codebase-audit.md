@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** In progress — phases 1–3 done; phase 4 (SLURM fidelity) next
+- **Status:** In progress — phases 1–4 done; phase 5 (triage) next
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -71,6 +71,7 @@ Flagged, with investigation:
   the job's interval spans the whole run, so the replacement looks as if it
   had been held from the start. The output can't separate a real overlap
   from a swap. The runtime harness checks exclusivity per step instead.
+  (Phase 4.7 confirmed the swap mechanism with a trace; see OUT1.)
 - **Jobs run past their time limit (1,081 jobs, by 1–46 s): data, not a
   bug.** All 1,081 have trace `runtime > reqtime`. Real SLURM lets jobs
   overrun slightly (OverTimeLimit/KillWait), and the simulator replays the
@@ -647,7 +648,8 @@ SLURM a draining node finishes its running jobs and only stops accepting new
 ones. In the window, **955 of 978 events are DRAIN types** (`DRAIN`, `DRAIN$`,
 `DRAIN*`); 22 are DOWN, and 1 is INVAL, which is also mapped to DOWN. So
 nearly all of the ND1 eviction machinery, and the `resub_*` rows, exist
-because drains are modelled as failures. The README says "Drain events are
+because drains are modelled as failures. States without the substring `DRAIN`, such as `DRNG`
+(draining), are mapped to DOWN as well (FD1′, phase 4.7). The README says "Drain events are
 simulated in a conventional way". Fix: for DRAIN, block new starts on the
 node and let the running job finish; keep the swap/split path for real DOWN
 events, if at all. `DRAIN*` (not responding) may need to count as DOWN.
@@ -740,6 +742,25 @@ for this tag only. Verdicts:
 
 Unless stated otherwise, source paths are under `src/slurmctld/`.
 
+**Summary.**
+- **Divergences confirmed:**
+  - priority: P1, P4, R5, and P2 integer truncation (negligible);
+  - Fair Tree: R4, F4;
+  - main scheduler: L2, L3, CF2 (default `max_switch_wait`; `defer` for interactive jobs);
+  - backfill: B3, for node changes only;
+  - reservations: R2's missing partition filter;
+  - topology: MS1 (who waits; dragonfly allows a count of 1 only; wait clock);
+  - node states: FD1′.
+- **Match SLURM, so not divergences:**
+  - B2 and B7;
+  - partition-failed withholding;
+  - `PriorityTier` ordering and the age factor;
+  - F3 and `MAX_TRES`, for this site's exclusive 104-CPU nodes;
+  - B3 for reservation changes;
+  - the intent of R2's ended-reservation fallback.
+- **Out of scope:** `PriorityWeightPower`, `max_switch_nodes` (neither is a SLURM parameter), and the early-cancellation policy (a research decision).
+- **New findings:** P4, DR12, OUT1, FD1′.
+
 ### 4.1 Priority and Fair Tree
 
 | Item | Verdict | SLURM source | Detail |
@@ -798,6 +819,23 @@ Unless stated otherwise, source paths are under `src/slurmctld/`.
 | Early cancellation (open lead) | **out of scope (research decision)** | — | SLURM cancels when `scancel` arrives. The question is how to replay a cancel time that the trace recorded for a job the sim may start earlier than reality did. Cancelling as soon as the job could start (current code) shortens the queue relative to reality, as the previous maintainer's comment notes. Cancelling only at the recorded time lets the job start first. That is the maintainer's choice; I'd suggest cancelling at the recorded time while pending, and running the job if the sim starts it first. Unreachable today (DR1, DR12). |
 | DR12 (new) `Cancelled` is never set | **bug, latent** | — | `data_reader.py:884-886` sets `Cancelled` only when `row.AllocNodes != 0` is False. `AllocNodes` is read as **str** (4,202,533 `str` and 154 `float` values in the dump), and `"0" != 0` is True, so `Cancelled` is `None` for every job. The cleaning filter compares against both `"0"` and `0`. Even the rows the CANCELLED branch keeps (4,940 CANCELLED rows with `Start == End` in the whole dump, none in the window) would become ordinary jobs with zero runtime. This is a second reason, besides DR1, why no job is ever cancelled. Fix with DR1: compare numerically (`pd.to_numeric`). Changes output: yes once DR1 is fixed; no in this window. |
 
+### 4.7 Node events: the 7 post-hoc job/event mismatches
+
+Method:
+- A traced baseline run monkeypatched `Job.assign_node`, `Node.set_down` and `Node.set_up` to log sim time for the 9 nodes involved (scratchpad `node_trace2.py`).
+- Its final pickle is **byte-identical** to `baseline_5808717.pkl` (`compare_results.py`).
+- Caveat for anyone writing a similar probe: the per-step status print ends in `\r` with no newline, so probe lines printed to stdout land mid-line. Split on `\r` before grepping. A first attempt that didn't do this appeared to show nodes never going down.
+
+Result: **all 7 are output artifacts of node swaps.** L1 is not the cause, and the sim's state was right throughout.
+- **6 "started on a DRAIN node":** the sim applied each drain on time (0–2 s after the real start) and lifted it 0–9 s after the real end. Each flagged job was assigned to the flagged node only **after** the drain ended. They started elsewhere 79–1,308 s into the drain, and were swapped onto the flagged node 1–37 min later, when their own node went down. The output keeps the original `start` but only the final `assigned_nodes`, so the job appears to start on the drained node.
+- **1 "running on a DOWN node":** a 64-node job swapped onto the node after a `DRNG$` event. The sim applied that event 19 s late as a DOWN.
+- L1 lateness was seen directly here (0–19 s), within its bound.
+
+| ID | Finding | Category | Evidence | Output change |
+|---|---|---|---|---|
+| OUT1 (new) | **The output doesn't record node swaps.** `assigned_nodes` is the final set, and `node_timeline` records only shrinks (count changes), so post-hoc placement checks against node events or reservations can't be done from the pickle. The phase 2 "double-booking" (1,040 pairs) and these 7 mismatches are all this artifact. Fix: append `(time, removed, added)` to a swap history on the job. | inconsistency (output) | confirmed (trace) | output columns only |
+| FD1′ (new detail) | `DRNG` and `DRNG$` (draining: running jobs continue, no new ones) don't contain the substring `DRAIN`, so `get_node_events` maps them to **DOWN**: 321 events in the dump (none starting in the window). `BOOT^` (7) also becomes DOWN. Fold into the FD1 fix with an explicit state map. | fidelity-divergence | confirmed (counts) | yes, outside this window |
+
 ### S-list — system-specific code (inventory in progress)
 
 | Where | What | Proposed |
@@ -843,13 +881,8 @@ Noted while reading `_sched_main`, `_sched_reservations` and
   system-specific.
 - ~~`_sched_reservations` keeps iterating~~: RS2.
 - ~~`_find_replacement_node` planned status~~: ND4, not a defect.
-- Post-hoc event checks flagged 1 job "running on a DOWN node" and 6
-  "starting on a DRAIN node" against the raw events. The runtime harness
-  saw no running job on a down node, so these are probably swap artifacts,
-  or come from the simulator's merging/rewriting of down schedules
-  (`data_reader.py:1001-1039`). The likelier cause is L1: events are
-  processed at the next step, up to ~32 s late, so a job can start on a node
-  in that gap. To confirm in phase 4 if it matters.
+- ~~Post-hoc event checks flagged 7 jobs~~: resolved in phase 4.7. All
+  are swap artifacts in the output (OUT1), not L1.
 - ~~Main-loop timing~~: resolved in 3a.1 (no defect).
 - `_print_stats` rate-limits by hour-of-day (`self.time.hour`), so a time
   jump of exactly N days skips a print; cosmetic.
@@ -857,40 +890,36 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 
 ## Next
 
-- Phase 4 (SLURM fidelity): check every item marked "phase 4" in this note
-  against SLURM documentation and source, and record each as confirmed
-  divergence, matches SLURM, or out of scope. Then phase 5 (triage into fix
-  issues for maintainer review before opening). Checklist:
-  - Priority: tie-break by job ID in `sort_job_queue2` (P1); `PriorityFlags`
-    including `MAX_TRES`, and integer truncation (P2); job-size factor
-    formula (R5).
-  - Fair Tree: tie handling across non-siblings and sibling sort order (F4);
-    usage in TRES billing units, not node-seconds (F3).
-  - Main scheduler: what `schedule()` does on submit without `defer` (L2,
-    CF2); `sched_min_interval` measured from the end of any pass (L3);
-    partition-failed node withholding (`fail_by_part`, open lead).
-  - Backfill: `bf_resolution` rounding of planned start/end (B2);
-    `bf_continue` behaviour on node/job state change (B3); one
-    priority-ordered list vs reservation jobs first (B7).
-  - Reservations: nodes must be in both partition and reservation (R2,
-    phase 2 lead); jobs whose reservation has ended (held/rejected vs moved
-    to general nodes, R2).
-  - Topology: `TopologyParam=dragonfly` entry verbatim; SLURM's default
-    `max_switch_wait` (MS1, CF2).
-  - Cancellation: early cancellation of jobs with a recorded cancel time
-    (open lead; matters after DR1).
-  - Node events: the 7 post-hoc job/event mismatches; confirm L1 lateness
-    explains them if it matters.
-  - Use the web-fetch agent for docs (slurm.conf, sbatch, priority_multifactor,
-    fair_tree, sched_config) and the SchedMD GitHub source; per the
-    submitline-is-cli-only memory, check docs before any fidelity claim.
+- Phase 4 (SLURM fidelity) is done; results are in "Phase 4: SLURM
+  fidelity" above and in the original findings. Next is **phase 5:
+  triage**. Group the findings into fix issues and draft them for
+  maintainer review before opening anything. Order: crashes and
+  behaviour-preserving fixes first (byte-identical baseline), then each
+  behaviour-changing fix on its own, with its delta measured. Items already
+  known to need their own issue or decision:
+  - per-job `--switches` parsing (MS1 decision), including the dragonfly
+    rule that only a count of 1 is honoured (4.5);
+  - R1 Option A (dump reservation flags/users/accounts);
+  - #13;
+  - adding the no-system-specific-code rule to AGENTS.md/CONTRIBUTING in
+    the first fix PR.
+- Research decisions phase 4 surfaced for the maintainer (not automatic
+  fixes):
+  - whether to model the "held because its reservation expired" path (4.4
+    R2);
+  - early-cancellation policy (4.6);
+  - whether DRAIN should stop being a hard failure (FD1, FD1′);
+  - whether to model interactive jobs' submit-time allocation (CF2 `defer`).
+- SLURM source for phase 4: a shallow clone of SchedMD `slurm-24-05-3-1` in
+  the session scratchpad (`slurmsrc/slurm-24.05.3`). Re-clone the same tag to
+  recheck any citation.
 - R8 and R9 are likely the largest output changes found so far and haven't
   been measured; per the decision above, measure them in the fix phase.
 - Maintainer decisions so far: R1 → Option A (dump reservation
   flags/users/accounts); MS1 → make the same-rack wait configurable, with
   per-job `--switches` parsing as a separate issue; R8/R9 → measure in the
   fix phase, not before triage (2026-12-10).
-- Scratch probes used in 3a–3c (session scratchpad, not committed):
+- Scratch probes used in 3a–4 (session scratchpad, not committed):
   backfill probe (B1 stats), queue/QOS end-of-run probe, fairshare tie
   probe, `job_queue` repro script, an R1-fixed scratch copy of `scheduler/`,
   a `max_switch_wait: 0` config variant, the priority tie-order count (P1),
@@ -898,7 +927,9 @@ Noted while reading `_sched_main`, `_sched_reservations` and
   state, events, merge), the HPE-mode repro (C4), the `get_config` reuse
   repro (CF1), a `default_queue_depth: 10750` config variant (R7), a serve-mode
   test client (C1/SV1), and a post-processing run on the baseline pickle
-  (PP1–PP3, PL1). Their methods and results are
+  (PP1–PP3, PL1). Phase 4 added the job/event mismatch probe
+  (`event_mismatch.py`) and the node-assignment trace (`node_trace2.py`,
+  4.7). Their methods and results are
   recorded above; recreate them from these descriptions if needed.
 - The audit tools are in `scripts/` and ship in the audit PR together with
   this note (decided 2026-12-10, instead of a separate PR, so they don't live
