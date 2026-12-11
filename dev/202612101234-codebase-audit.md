@@ -1,7 +1,7 @@
 # Codebase Audit: Correctness, Fidelity, System-Specific Code, Performance
 
 - **Date:** 2026-12-10 12:34 (running record; updated as phases complete)
-- **Status:** Phases 1–5 done; fix issues #15–#44 opened 2026-12-10
+- **Status:** Phases 1–5 done; fix issues #15–#44 opened 2026-12-10; fix phase under way
 - **Scope:** All of `scheduler/`, `scripts/`, `configs/`, README; tracked in #14
 
 ## Background
@@ -1084,9 +1084,17 @@ Noted while reading `_sched_main`, `_sched_reservations` and
   - the no-system-specific-code rule subtask moved to #15, the first fix
     PR.
 
-  Next: the audit PR (this note plus the `scripts/` audit tools,
-  `Closes #14`). Then the fix phase starts with #15, following the usual
-  cycle: go comment, branch, PR. Tier-2 order is in "Phase 5: triage".
+  The audit PR (#45: this note plus the `scripts/` audit tools) merged
+  on 2026-12-10 and closed #14. The fix phase started with #15
+  (`dev/202612102258-input-config-fixes.md`). Tier-2 order is in "Phase
+  5: triage". New findings made during the fix phase are recorded in the
+  fix's dev note and listed here:
+  - Q13 (#15's note): `Dependency` keeps only the last condition of a
+    multi-condition dependency; latent here; for #18;
+  - DR8b (#15's note): unexpanded array ranges were end-exclusive; fixed
+    in #15;
+  - CF2 addition (#15's note): built-in `sched_min_interval` was
+    2,000,000 µs, SLURM's default is 2 µs; fixed in #15.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
