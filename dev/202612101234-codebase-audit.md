@@ -26,6 +26,10 @@ Ground rules agreed on #14:
 - **No system-specific code in `scheduler/`.** Preference order: make it
   generic (e.g. parse standard SLURM syntax), then configuration, then a
   plug-in. The plug-in design waits until the full inventory is known.
+- **Same work as the machine** (maintainer, phase 5). The simulator
+  replays the work the real machine did. Jobs that never ran must never
+  run in the sim, and modelling choices such as node failures must not add
+  or remove work. This decides T25, T28 and T30.
 
 ### Finding categories
 
@@ -863,7 +867,7 @@ The first two are already in public history; all are to be triaged.
 
 ## Phase 5: triage
 
-Findings are grouped into draft fix issues **T1–T29**, plus the existing
+Findings are grouped into draft fix issues **T1–T30**, plus the existing
 #13. T-numbers are draft IDs only. Once the issues are opened, the table
 gets their GitHub numbers. The drafts are high-level per AGENTS.md: they
 cite finding IDs and this note, and the detail stays here. Nothing is
@@ -884,7 +888,7 @@ opened until the maintainer has reviewed the drafts.
   come with tests built from the audit repros. Recommended: add pytest in
   the first fix PR (CONTRIBUTING says a test suite is planned). Two more
   baselines join when their features first run: a reservation baseline
-  after T26 and a power-weighted baseline after T6.
+  after T26 and a power plug-in baseline after T6.
 - **Tier 2, behaviour-changing: one PR per change.** An issue may bundle
   related changes. Each one still lands in its own PR with its delta
   measured; earlier PRs say "Part of #N" and the last one closes the issue.
@@ -916,9 +920,9 @@ Tier 1 (schedule byte-identical):
 | #13 | (existing) Output paths outside the repo; add PP4 by comment | #13, PP4 | none | — | — |
 | T4 | Job-queue holds, dependencies and limits | Q1, Q2, Q3, Q5, Q9 | none in baseline (latent); tests | — | — |
 | T5 | Latent crashes and input errors in reservation handling | C2, B4, DR6 | none in baseline (latent); tests | — | — |
-| T6 | Power-aware priority cannot be enabled | C3 | none for existing runs; enables the feature; power baseline | — | weight source |
-| T7 | Remove system-specific code from `scheduler/` | S-list (except rack, T23, and the 256 literal, T18), C4, `configs/hpe_configs/` | none (Kestrel config gains the moved settings) | T1 (rule) | HPE modes: remove or plug-in |
-| T8 | Dump scripts and data policy | SC1, SC2, DR3 (dump side), D-list, hard-coded dates, site path | none (scripts) | — | history rewrite |
+| T6 | Move power-aware priority into a plug-in (it currently cannot be enabled) | C3 | none for runs without the plug-in; plug-in baseline | T1 | decided: plug-in; interface by design comment |
+| T7 | Remove system-specific code from `scheduler/` | S-list (except rack, T23, and the 256 literal, T18), C4, `configs/hpe_configs/` | none (Kestrel config gains the moved settings) | T1 (rule) | decided: remove HPE modes |
+| T8 | Dump scripts and data policy | SC1, SC2, DR3 (dump side), D-list, hard-coded dates, site path | none (scripts) | — | decided: clean up going forward, no history rewrite |
 | T9 | Hygiene and docs drift | L5, RS3, I2, I3, Q11 (rest), F6, PT3, DR7, CF4, IS1, main-loop `min()` fold, `_print_stats` hour-of-day | none | — | — |
 | T10 | Behaviour-preserving speed-ups | main-loop bookkeeping, per-step I/O, P3, B9, Q12, MS3, F7, PT2, DR10, PL2, RS2; B8 after T20 | none | B8 after T20 | — |
 | T11 | Record node swaps in the output; keep the original submit for held jobs | OUT1, Q8 | new output column; `submit` for held jobs (none in baseline) | — | schema (design comment) |
@@ -930,21 +934,22 @@ Tier 2 (behaviour-changing; one PR per finding):
 |---|---|---|---|---|---|
 | T13 | `default_queue_depth` lost when parsing SchedulerParameters; delta report tool | R7 | measured (3b): 20% of starts move, mostly by seconds; mean wait 5.140 → 5.142 h | — | — |
 | T14 | Initial state at sim start | R9, R10 | not measured | — | — |
-| T15 | Jobs still pending at `sim_end` are dropped | R8 | not measured (likely large) | T12 (metrics) | run to completion or censor |
+| T15 | Jobs still pending at `sim_end` are dropped | R8 | not measured (likely large) | T12 (metrics) | cool-down with real arrivals (proposed) |
 | T16 | Node-down shrink/terminate leaks QOS quota, power and energy | R3 | harness: quota and power drift (3a) | — | — |
 | T17 | Fair Tree ties | R4 (bug), F4, F5 | not measured (R4 likely large) | — | F4 is a divergence |
-| T18 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | not measured | — | normalisation |
+| T18 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | not measured | — | decided: SLURM whole-cluster formula |
 | T19 | Equal-priority tie order | P1, P4, P2 (optional) | P1 inversions measured (3a.5) | — | — |
 | T20 | Backfill correctness and `bf_continue` | B1, B5, B6, B3 | B1 counts (3a.2); B3 not measured | — | B3 is a divergence |
 | T21 | When scheduling passes run | L2, L3, L1 | not measured | T1 (config) | — |
 | T22 | SchedulerParameters limits not modelled | L4 | — (feature) | T21 | priority vs other work |
-| T23 | Make the same-rack wait configurable | MS1 (decided), PT1, MS2, wait clock (4.5, DR11) | `max_switch_wait: 0` measured (3a.1) | — | default mode |
+| T23 | Make the same-rack wait configurable | MS1 (decided), PT1, MS2, wait clock (4.5, DR11) | `max_switch_wait: 0` measured (3a.1) | — | decided: default `all`; revisit after T24 |
 | T24 | Honour per-job `--switches` | MS1 follow-up, 4.5 dragonfly rule | — (feature) | T23 | — |
-| T25 | Jobs cancelled while pending never enter the sim | DR1, DR12, early cancellation | not measured (35% of window submissions) | T4 (Q2) | early-cancellation policy |
+| T25 | Jobs cancelled while pending never enter the sim | DR1, DR12, early cancellation | not measured (35% of window submissions) | T4 (Q2) | decided: never-run jobs never start; variant A/B pending |
 | T26 | Reservations active at sim end are dropped | R1 + Option A (decided), `initialize` start filter | partial (3a.3: mean 5.14 → 5.81 h, machine-wide reservation excluded) | T5, new dumps | — |
-| T27 | Reservation jobs ignore their partition and fall back to general nodes while the reservation is active | R2, RS1 | not measured | T26 | expired-reservation hold path |
-| T28 | DRAIN is modelled as a hard failure | FD1, FD1′, ND1, ND2, ND3 | not measured | T16 | drain/down model |
-| T29 | Fairshare starting state | F1, F2/DR3 (filter side) | not measured | T8 (DR3 dump side) | seeding or warm-up |
+| T27 | Reservation jobs ignore their partition and fall back to general nodes while the reservation is active | R2, RS1 | not measured | T26 | hold race not modelled (proposed) |
+| T28 | DRAIN is modelled as a hard failure | FD1, FD1′, ND3 | not measured | T16 | decided: DRAIN lets jobs finish; DOWN keeps the swap model |
+| T29 | Fairshare starting state | F1, F2/DR3 (filter side) | not measured | T8 (DR3 dump side) | decided: seed by perfect replay; adopt only if evaluation beats a clean slate |
+| T30 | Design: revisit the node-failure model (same work as the machine) | ND1, ND2 | — (design discussion) | T28 | design |
 
 Why T27 waits for T26: with R1 unfixed, a job's reservation has no
 nodes. Flipping R2's condition would then keep the 19 baseline
@@ -975,6 +980,7 @@ first. Divergences come after, once their decisions are made.
    - T29
    - T24
    - T22
+   - T30, after its design discussion
 
 R8, DR1 and R1 change which jobs and reservations are simulated, so the
 largest shifts come from them. Running them after the engine bug fixes
@@ -995,43 +1001,46 @@ keeps the engine fixes' deltas comparable with the audit's numbers.
 
 ### Decisions for the maintainer
 
-1. **Issue granularity.** Bundled issues, with one PR per behaviour change
-   (above). The alternative is one issue per behaviour change, about 45
-   issues.
-2. **pytest in T1.** Recommended: yes, a minimal suite seeded from the
-   audit repros.
-3. **T6 power weight source.** The YAML `power_weight`, or the site
-   slurm.conf's `PriorityWeightPower`. Phase 4.1 found that
-   `PriorityWeightPower` is not a stock SLURM 24.05 key, so Kestrel's
-   slurm.conf either comes from a patched SLURM or was edited for FastSim.
-   Also: wire up or remove the six `--power_*` CLI flags.
-4. **T7 HPE modes.** Remove, or move to a plug-in. Recommended: remove.
-   Most modes crash, they haven't run since node IDs became strings, and
-   their configs point into a personal directory.
-5. **T8 data already in public history.** Personal paths in
-   `configs/hpe_configs/` and internal reservation names in
-   `configs/kestrel_conf.yaml`. Remove them going forward, or also rewrite
-   history.
-6. **T15 R8.** Keep every job submitted by `sim_end` and either run past
-   the end until the queue drains, or stop at `sim_end` and record pending
-   and running jobs as right-censored. Recommended: censor. Running past
-   the end drains the queue with no new arrivals, which is unrealistic.
-7. **T18 R5.** Normalise by whole-cluster nodes and CPUs from slurm.conf
-   (SLURM's formula, including unsimulated partitions), or by simulated
-   nodes only. Recommended: SLURM's formula.
-8. **T23 default mode.** `all` (current behaviour, byte-identical) until
-   T24 lands. Then decide whether the default becomes `requested`, which is
-   SLURM's behaviour.
-9. **T25 early cancellation.** Cancel at the recorded time if the job is
-   still pending; if the sim started it first, let it run. Recommended:
-   yes (4.6).
-10. **T27 expired-reservation hold path.** Recommended: don't model the
-    hold race; model the purge path only (4.4).
-11. **T28 drain model.** DRAIN stops new starts and running jobs finish.
-    DOWN keeps the swap/shrink/split model (ND1) or kills the job as SLURM
-    does. ND2's perfect-knowledge time limit is decided alongside.
-12. **T29 F1.** Seed initial usage from pre-window trace jobs with decay,
-    or run a warm-up period that metrics exclude.
+Answered 2026-12-10:
+1. **Issue granularity:** bundled issues, one PR per behaviour change.
+   Agreed.
+2. **pytest in T1:** agreed.
+3. **T6 power-aware priority:** research customisation, so it lives in a
+   plug-in. That settles where the weight comes from: the plug-in's own
+   config. Core stops reading `PriorityWeightPower` and drops the
+   `--power_*` flags. It is also the first concrete need for the plug-in
+   mechanism, so the interface goes to a design comment. Open for that
+   comment: whether power **accounting** (`power_usage`, energy, the power
+   CSV) moves with it.
+4. **T7 HPE modes:** remove. Agreed.
+5. **T8 data in public history:** clean up going forward; no rewrite.
+6. **T15 R8:** "censor" was unclear. Revised proposal: keep simulating past
+   `sim_end` with real arrivals continuing (a cool-down), until every
+   window job has started. Metrics cover window-submitted jobs only.
+   Awaiting confirmation.
+7. **T18 R5:** SLURM's whole-cluster formula. Agreed.
+8. **T23:** default `all`; revisit `requested` after T24. Agreed.
+9. **T25 early cancellation:** under the same-work rule, jobs that never
+   ran must never start in the sim. Jobs cancelled while running replay
+   their recorded runtime as now. Two variants remain:
+   - **B (proposed):** queue the job until its recorded cancel time, and
+     skip it whenever it is selected to start;
+   - **A (current code's intent):** remove it the first time it could
+     start.
+
+   Awaiting a choice.
+10. **T27 hold race:** needed explaining. Proposed: after a job's
+    reservation ends it schedules as an ordinary job in its partition, and
+    SLURM's rare admin-hold case is not modelled. Awaiting confirmation.
+11. **T28:** DRAIN lets running jobs finish; DOWN keeps the swap model.
+    The swap model was a deliberate way to preserve work and is to be
+    revisited for a better design (T30, which takes ND1 and ND2).
+12. **T29:** seed usage by replaying pre-window jobs as they ran, with
+    decay (`PriorityDecayHalfLife` 14 days at Kestrel). Without allocation
+    information the factor is wrong either way, so the issue must show
+    whether seeding beats a clean slate. It compares clean, seeded and a
+    long-warm-up reference against early-window waits and start order in
+    the trace.
 
 ## Open leads (not yet findings)
 
@@ -1063,12 +1072,11 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 ## Next
 
 - Phase 5 (triage) is drafted: plan, tables and decisions in "Phase 5:
-  triage" above. The full issue bodies (T1–T29 and a comment for #13) are
+  triage" above. The full issue bodies (T1–T30 and a comment for #13) are
   in the session scratchpad (`triage/issue-drafts.md`). If that file is
-  lost, regenerate the bodies from the tables. **Waiting on the
-  maintainer** for:
-  - review of the drafts;
-  - the 12 decisions listed there.
+  lost, regenerate the bodies from the tables. Decisions 1–5, 7, 8, 11
+  and 12 are answered. **Waiting on the maintainer** for 6 (T15 cool-down),
+  9 (T25 variant A/B) and 10 (T27), and for approval to open the issues.
 
   After approval:
   1. Open the issues and the #13 comment.
