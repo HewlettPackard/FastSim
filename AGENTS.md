@@ -101,3 +101,6 @@ similar:
 - Commits require DCO sign-off: `git commit -s`.
 - Never commit real site data (dumps, user/account names, results) — see
   CONTRIBUTING.md §5.
+- **No system-specific code in `scheduler/`** (CONTRIBUTING.md §5): no
+  branches on a system name, site node naming, reservation names or vendor
+  modes. Prefer generic (standard SLURM syntax) > configuration > plug-in.

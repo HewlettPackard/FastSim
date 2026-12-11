@@ -45,7 +45,8 @@ the issue *before* coding, so the approach — not just the intent — is agreed
 
 The team reviews and discusses the plan on the issue. When the approach is
 agreed, mark it ready to develop (a `ready-to-develop` label or an explicit
-"go" comment) so it's unambiguous that branching can start.
+"go" comment) so it's unambiguous that branching can start. A maintainer's
+own issue needs no separate go: opening it is the go.
 
 ### 2.3 Branch
 
@@ -151,6 +152,13 @@ sim window (a few days, a few minutes of runtime) works well:
 - **Configuration integrity** — every config parameter must influence runtime
   behavior.
 - **Proportional complexity** — match the solution's complexity to the problem.
+- **No system-specific code** — FastSim must work for any SLURM site, so
+  `scheduler/` holds no site quirks: no branches on a system name, no
+  site node-naming patterns, reservation names or vendor-specific modes.
+  When a site needs something, in order of preference: make it generic
+  (e.g. parse standard SLURM syntax such as hostlists), make it
+  configuration (a YAML option with a SLURM-faithful default), or put it
+  in a plug-in.
 - **No sensitive data** — never commit real site dumps, user/account names,
   hostnames, or credentials. SLURM dumps and results (`slurm_dump/`,
   `power_data/`, `*.csv`, `*.pkl`) are gitignored; use
