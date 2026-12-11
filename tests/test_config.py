@@ -1,0 +1,82 @@
+"""Tests for config loading (scheduler/config.py)."""
+from datetime import timedelta
+
+import config
+
+
+def write_inputs(tmp_path, slurm_conf, yaml_extra=""):
+    """Write a slurm.conf and a minimal YAML config; return the YAML path."""
+    conf = tmp_path / "slurm.conf"
+    conf.write_text(slurm_conf)
+    yaml_path = tmp_path / "sim.yaml"
+    yaml_path.write_text(
+        f'job_dump: "jobs.csv"\n'
+        f'slurm_conf: "{conf}"\n'
+        f'considered_partitions: ["p"]\n'
+        f"sim_start: '2024-01-01T00:00:00'\n"
+        f"sim_end: '2024-01-02T00:00:00'\n"
+        + yaml_extra
+    )
+    return yaml_path
+
+
+def test_yaml_overrides_slurm_conf(tmp_path):
+    yaml_path = write_inputs(
+        tmp_path, "SchedulerParameters=bf_interval=99\n", yaml_extra="bf_interval: 45\n"
+    )
+    assert config.get_config(yaml_path).bf_interval == timedelta(seconds=45)
+
+
+def test_second_config_does_not_inherit_the_first_slurm_conf(tmp_path):
+    # CF1: loading a config used to write slurm.conf values into the shared
+    # defaults, so a later config in the same process inherited them.
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    config.get_config(write_inputs(first, "SchedulerParameters=bf_window=10,bf_interval=99\n"))
+    fresh = config.get_config(write_inputs(second, "ClusterName=x\n"))
+    assert fresh.bf_interval == timedelta(seconds=30)
+    assert config.defaults["bf_interval"] == 30
+
+
+def test_built_in_defaults_are_slurm_defaults(tmp_path):
+    # CF2: SLURM's defaults (slurm.conf(5), SLURM 24.05)
+    c = config.get_config(write_inputs(tmp_path, "ClusterName=x\n"))
+    assert c.max_switch_wait == timedelta(seconds=300)
+    assert c.sched_min_interval == timedelta(microseconds=2)
+    assert c.defer is False
+    assert c.bf_continue is False
+
+
+def test_scheduler_parameters_flags_and_values(tmp_path):
+    c = config.get_config(write_inputs(
+        tmp_path, "SchedulerParameters=bf_window=2880,bf_continue,max_switch_wait=600\n"
+    ))
+    assert c.bf_window == timedelta(minutes=2880)
+    assert c.bf_continue is True
+    assert c.max_switch_wait == timedelta(seconds=600)
+
+
+def test_slurm_conf_time_values(tmp_path):
+    # CF3: SLURM time strings in any form; plain numbers are minutes.
+    c = config.get_config(write_inputs(
+        tmp_path,
+        "PriorityDecayHalfLife=14-0\n"
+        "PriorityMaxAge=1-12:00:00\n"
+        "PriorityCalcPeriod=00:10:00\n",
+    ))
+    assert c.PriorityDecayHalfLife == timedelta(days=14)
+    assert c.PriorityMaxAge == timedelta(days=1.5)
+    assert c.PriorityCalcPeriod == timedelta(minutes=10)
+    c = config.get_config(write_inputs(tmp_path, "PriorityMaxAge=1440\n"))
+    assert c.PriorityMaxAge == timedelta(days=1)
+
+
+def test_slurm_conf_keys_are_case_insensitive_and_comments_ignored(tmp_path):
+    # CF3: slurm.conf keys are case-insensitive; '#' starts a comment anywhere
+    c = config.get_config(write_inputs(
+        tmp_path, "killwait=45 # seconds\npriorityweightage=1000\n"
+    ))
+    assert c.KillWait == timedelta(seconds=45)
+    assert c.PriorityWeightAge == 1000

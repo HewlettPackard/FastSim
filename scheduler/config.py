@@ -22,22 +22,28 @@
 
 from datetime import timedelta
 from collections import namedtuple
+import math
 
 import yaml
 
-# NOTE Priority weight defaults are set to ARCHER2 defaults currently
+from aux_funcs import slurm_time_to_seconds
+from slurm_conf import read_slurm_conf
+
+# Built-in defaults for SLURM parameters are SLURM's own defaults (slurm.conf(5),
+# SLURM 24.05); slurm.conf and then the YAML config override them.
 # NOTE: approx_excess_assocs remove a number of unused in workload traceassocs from the assoc tree,
 # this is relevant since the fairshare factor scales with the tot number of user assocs. This
 # happend because to capture all assocs they need to be dumped "withDeleted" so you end up with
 # some assocs that never existed at any given time.
 defaults = {
-    "defer" : True, # Setting this option will avoid attempting to schedule each job individually 
+    "defer" : False, # Setting this option will avoid attempting to schedule each job individually 
                      # at job submit time, but defer it until a later time when scheduling multiple jobs 
-                     # simultaneously may be possible.
+                     # simultaneously may be possible. SLURM default: off.
     "default_queue_depth" : 100, # The default number of jobs to attempt scheduling (i.e. the queue depth) 
                                  # when a running job completes or other routine actions occur
     "sched_interval" : 60, # How frequently, in seconds, the main scheduling loop will execute and test all pending jobs
-    "sched_min_interval" : 2000000, # How frequently, in microseconds, the main scheduling loop will execute and test any pending jobs.
+    "sched_min_interval" : 2, # How frequently, in microseconds, the main scheduling loop will execute and test any pending jobs.
+                                    # SLURM default: 2 microseconds.
                                     # The scheduler runs in a limited fashion every time that any event happens which could enable a job 
                                     # to start (e.g. job submit, job terminate, etc.). If these events happen at a high frequency, the 
                                     # scheduler can run very frequently and consume significant resources if not throttled by this option. 
@@ -53,8 +59,8 @@ defaults = {
                                    # This specifies the times when the locks are relinquished in microseconds.
     "bf_yield_sleep" : 500000, # The backfill scheduler will periodically relinquish locks in order for other pending operations to take place. 
                                # This specifies the length of time for which the locks are relinquished in microseconds.
-    "bf_continue" : True, # Setting this option will cause the backfill scheduler to continue processing pending jobs from its original job list 
-                           # after releasing locks even if job or node state changes.
+    "bf_continue" : False, # Setting this option will cause the backfill scheduler to continue processing pending jobs from its original job list 
+                           # after releasing locks even if job or node state changes. SLURM default: off.
     
     "PriorityCalcPeriod" : 5, # The period of time in minutes in which the half-life decay will be re-calculated.
     "PriorityMaxAge" : 7, # Specifies the job age which will be given the maximum age factor in computing priority. 
@@ -76,7 +82,8 @@ defaults = {
                       # jobs will not be requeued unless explicitly enabled by the user.
     "KillWait" : 30, # The interval, in seconds, given to a job's processes between the SIGTERM and SIGKILL signals upon reaching its time limit.
     "OverTimeLimit" : 0, # Number of minutes by which a job can exceed its time limit before being canceled.
-    "max_switch_wait": 172800, # Max number of seconds to wait for nodes on the same rack, before scheduling a job with nodes on different racks
+    "max_switch_wait": 300, # Max number of seconds to wait for nodes on the same rack, before scheduling a job with nodes on different racks
+                            # SLURM default: 300 seconds.
 
     # Simulator-specific parameters (not specific to Slurm)
     "approx_bf_try_per_sec" : 10, # This is simulator specific (limiting backfilling to approximate CPU limitations)
@@ -133,6 +140,59 @@ mandatory_fields = set(
     )
 )
 
+# slurm.conf options written as SLURM time strings ("minutes", "days-hours",
+# "hours:minutes:seconds", ...), and the number of seconds in the unit the
+# simulator's config uses for them. SLURM reads these with time_str2mins
+# (src/common/read_config.c), so a value is rounded up to whole minutes.
+slurm_conf_time_units = {
+    "PriorityCalcPeriod": 60,         # minutes
+    "PriorityMaxAge": 24 * 60 * 60,   # days
+    "PriorityDecayHalfLife": 24 * 60 * 60,  # days
+}
+
+
+def _slurm_conf_value(key, value):
+    """Convert one slurm.conf value to the units of the simulator's config."""
+    if key in slurm_conf_time_units:
+        seconds = slurm_time_to_seconds(value)
+        if seconds is None:
+            raise ValueError(f"slurm.conf {key}={value}: an unlimited value is not supported")
+        minutes = math.ceil(seconds / 60)
+        return minutes * 60 / slurm_conf_time_units[key]
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
+def read_slurm_conf_params(slurm_conf):
+    """
+    Return the simulator parameters a slurm.conf sets, keyed as in `defaults`.
+
+    Reads top-level options that have a key in `defaults` (matched without
+    regard to case, as SLURM does) and every SchedulerParameters entry; an
+    entry without a value (e.g. `bf_continue`) is True.
+    """
+    by_lower = {key.lower(): key for key in defaults}
+    params = {}
+    for line in read_slurm_conf(slurm_conf):
+        for key, value in line:
+            if key.lower() == "schedulerparameters":
+                # R7, kept until #27 fixes it in its own measured PR: the
+                # original parser stripped the *characters* of
+                # "SchedulerParameters=" (str.lstrip) from the first entry,
+                # so e.g. default_queue_depth was read as fault_queue_depth.
+                value = value.lstrip(key + "=")
+                for entry in filter(None, value.split(",")):
+                    sub_key, has_value, sub_value = entry.partition("=")
+                    sub_key = by_lower.get(sub_key.lower(), sub_key)
+                    params[sub_key] = _slurm_conf_value(sub_key, sub_value) if has_value else True
+            elif key.lower() in by_lower:
+                key = by_lower[key.lower()]
+                params[key] = _slurm_conf_value(key, value)
+    return params
+
+
 def get_config(config_file):
     print("Reading config from {}".format(config_file))
 
@@ -140,55 +200,17 @@ def get_config(config_file):
     with open(config_file) as f:
         config_dict = yaml.load(f, Loader=yaml.FullLoader)
 
-    # Read the slurm.conf file in slurm_dump
-    with open(config_dict["slurm_conf"], "r") as f:
-        for line in f:
-            if line[0] == "#": # Skip lines that are commented out
-                continue
-
-            line = line.strip("\n")
-            # Paramaters are set in each line, get the parameter being set in this line
-            param = line.split("=")[0].strip(" ")
-
-            # Handle the scheduler parameters
-            if param == "SchedulerParameters":
-                line = line.replace(" ", "")
-                # Each subparam_entry is in the form 'subparam=value'
-                subparam_entries = line.lstrip(param + "=").split(",")
-                for subparam_entry in subparam_entries:
-                    # Handle boolean suparameters (their existence in this list designates them as True)
-                    if "=" not in subparam_entry: 
-                        defaults[subparam_entry] = True
-                        continue
-                    subparam, val = subparam_entry.split("=")
-                    # NOTE: This assumes all time strings are of the form days-hrs, may also be
-                    # days-hrs:mins:secs or hys:mins:secs. At least if I come accross this it
-                    # will throw an error
-                    if "-" in val:
-                        val = int(val.split("-")[0]) + (int(val.split("-")[1]) / 24)
-                    else:
-                        val = int(val)
-                    # Params can still be overidden in the yaml config so treat slurm.conf as
-                    # the defaults for this system
-                    defaults[subparam] = val
-
-            elif param in defaults: # Handle lines with only one parameter
-                val = line.split("=")[1].strip(" ")
-                if "-" in val:
-                    val = int(val.split("-")[0]) + (int(val.split("-")[1]) / 24)
-                else:
-                    val = int(val)
-                defaults[param] = val
-
     missing_fields = mandatory_fields - set(config_dict.keys())
     if missing_fields:
         raise ValueError(
             "Missing mandatory fields {} in config file at {}".format(missing_fields, config_file)
         )
 
-    # Transfer "default" options (including those set by slurm.conf) to config_dict from YAML sim configuration
-    for option in set(defaults.keys()) - set(config_dict.keys()):
-        config_dict[option] = defaults[option]
+    # Precedence: YAML > slurm.conf > built-in defaults. Built from a copy, so
+    # loading one config never changes the defaults another one sees.
+    options = {**defaults, **read_slurm_conf_params(config_dict["slurm_conf"])}
+    for option in set(options.keys()) - set(config_dict.keys()):
+        config_dict[option] = options[option]
 
     # Convert integers to timedelta/boolean objects
     for option in vals_us:
@@ -207,4 +229,3 @@ def get_config(config_file):
     config = config_namedtuple(**config_dict)
 
     return config
-

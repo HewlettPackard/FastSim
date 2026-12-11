@@ -16,11 +16,14 @@ PR → review → merge. One issue per unit of work; everything references the i
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # requirements.txt plus pytest
 ```
 
-There is no automated test suite yet. Verify changes by running the simulator
-against a known config and comparing results (see §4).
+Run the tests with `python -m pytest` from the repository root. They are
+small and use synthetic inputs only, so they need no site data. A test
+suite doesn't replace the baseline comparison: for behaviour-sensitive
+changes, also run the simulator against a known config and compare results
+(see §4).
 
 ---
 
@@ -45,7 +48,8 @@ the issue *before* coding, so the approach — not just the intent — is agreed
 
 The team reviews and discusses the plan on the issue. When the approach is
 agreed, mark it ready to develop (a `ready-to-develop` label or an explicit
-"go" comment) so it's unambiguous that branching can start.
+"go" comment) so it's unambiguous that branching can start. A maintainer's
+own issue needs no separate go: opening it is the go.
 
 ### 2.3 Branch
 
@@ -111,13 +115,16 @@ on `master`.
 A change is "finished" (ready for PR) when **all** of the following hold:
 
 - All issue subtasks are complete.
+- `python -m pytest` passes. Fixes and features in code paths the baseline
+  run never reaches (reservations, holds, dependencies, unusual inputs) add
+  tests under `tests/`, built from small synthetic inputs.
 - Behavioral changes update the relevant docs (README, config comments).
 
-There is no automated test suite yet (planned). Running a simulation is
-expensive, so it is **not** a per-change requirement — reserve the baseline
-comparison below for changes that plausibly affect simulation behavior
-(scheduler/backfill logic, data cleaning, priority calculation), and rely on
-review for everything else.
+Running a simulation is expensive, so it is **not** a per-change
+requirement — reserve the baseline comparison below for changes that
+plausibly affect simulation behavior (scheduler/backfill logic, data
+cleaning, priority calculation), and rely on tests and review for
+everything else.
 
 ### Baseline comparison (for behavior-sensitive changes)
 
@@ -151,6 +158,13 @@ sim window (a few days, a few minutes of runtime) works well:
 - **Configuration integrity** — every config parameter must influence runtime
   behavior.
 - **Proportional complexity** — match the solution's complexity to the problem.
+- **No system-specific code** — FastSim must work for any SLURM site, so
+  `scheduler/` holds no site quirks: no branches on a system name, no
+  site node-naming patterns, reservation names or vendor-specific modes.
+  When a site needs something, in order of preference: make it generic
+  (e.g. parse standard SLURM syntax such as hostlists), make it
+  configuration (a YAML option with a SLURM-faithful default), or put it
+  in a plug-in.
 - **No sensitive data** — never commit real site dumps, user/account names,
   hostnames, or credentials. SLURM dumps and results (`slurm_dump/`,
   `power_data/`, `*.csv`, `*.pkl`) are gitignored; use

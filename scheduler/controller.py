@@ -174,7 +174,7 @@ class Controller:
                "prio_tier" : Jobs submitted to a partition with a higher PriorityTier value will be evaluated by the scheduler before 
                                         pending jobs in a partition with a lower PriorityTier value.
                "prio_jobfactor" : Partition factor used by priority/multifactor plugin in calculating job priority.
-               "qos_name": the qos listed with the partition in slurm.conf. This is used for tracking qos-based resource limits.
+               "qos_name": the qos listed with the partition in slurm.conf (None if none). This is used for tracking qos-based resource limits.
                }
         valid_resv: a list of all valid reservation names
         hpe_restrictlong: this is HPE specific
@@ -210,11 +210,11 @@ class Controller:
         print_and_log(self.print_log, 'Getting QOS data.'.rjust(100,'.'))
         # The QOS names the simulation must know about: those referenced by jobs
         # in the trace, those attached to partitions in slurm.conf, and 'normal'
-        # (the partition default). Only used to synthesize QOS data when no QOS
+        # (SLURM's default QOS). Only used to synthesize QOS data when no QOS
         # dump is provided.
         referenced_qos_names = (
             { qos for qos in df_jobs.QOS.unique() if isinstance(qos, str) } |
-            { data["qos_name"] for data in partition_data.values() } |
+            { data["qos_name"] for data in partition_data.values() if data["qos_name"] } |
             { "normal" }
         )
         qos_data = self.data_reader.get_qos(referenced_qos_names=referenced_qos_names)

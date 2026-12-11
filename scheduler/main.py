@@ -257,14 +257,15 @@ def main(args):
     job_history_to_df(controller.job_history).to_pickle(args.output)
 
 
-def parse_arguments():
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser()
 
     # Configuration file
     parser.add_argument("config_file", type=str)
 
     # Filepath to save results (offline mode)
-    parser.add_argument("--output", type=str, default="", help="Pickle Controller after sim (offline mode)")
+    parser.add_argument("--output", type=str, default="",
+                        help="Results pickle path (required in offline mode)")
 
     # Maximum number of steps in simulation
     parser.add_argument("--max_steps", type=int, default=0, help="Terminate sim after max steps (0 = run until done)")
@@ -284,7 +285,12 @@ def parse_arguments():
     parser.add_argument("--buffer_seconds", type=int, default=900,
                         help="Maximum unacked seconds allowed before FastSim stalls (strict lockstep)")
 
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    # Without a path, the first checkpoint or the final save would fail
+    # after the run's work is done; fail before starting instead.
+    if not args.serve and not args.output:
+        parser.error("--output is required in offline mode")
+    return args
 
 
 if __name__ == '__main__':

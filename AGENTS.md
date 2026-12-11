@@ -42,9 +42,11 @@ All source lives in `scheduler/`:
 
 Other directories: `configs/` (YAML configs; `default_conf.yaml` is the
 documented template, `kestrel_conf.yaml` the live power-aware example),
-`scripts/` (SLURM dump collection), `docs/` (paper + diagram).
+`scripts/` (SLURM dump collection), `tests/` (pytest, synthetic inputs),
+`docs/` (paper + diagram).
 
 Run: `python scheduler/main.py <config.yaml> --output results.pkl`
+Tests: `python -m pytest` (install `requirements-dev.txt`).
 
 Determinism matters: identical inputs must produce identical job histories
 (tie-breaking uses stable unique IDs). Refactors are verified by comparing
@@ -101,3 +103,6 @@ similar:
 - Commits require DCO sign-off: `git commit -s`.
 - Never commit real site data (dumps, user/account names, results) — see
   CONTRIBUTING.md §5.
+- **No system-specific code in `scheduler/`** (CONTRIBUTING.md §5): no
+  branches on a system name, site node naming, reservation names or vendor
+  modes. Prefer generic (standard SLURM syntax) > configuration > plug-in.

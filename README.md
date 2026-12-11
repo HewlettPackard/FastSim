@@ -55,6 +55,7 @@ Some notable behaviors are not implemented (or only partially approximated):
 - Full topology-aware placement
 - Job preemption
 - Heterogeneous jobs
+- OR (`?`) dependencies on a job array (the run stops with `NotImplementedError`)
 - Many SLURM flags/edge-case reservation behaviors
 
 FastSim aims to be “right enough” for aggregate scheduling research on a given system/workload once calibrated, not a drop-in replacement for SLURM.
@@ -78,6 +79,7 @@ FastSim aims to be “right enough” for aggregate scheduling research on a giv
   - `aux_funcs.py` — parsing utilities (nodelists, submit lines, etc.)
 - `configs/` — example YAML configs
 - `scripts/` — scripts to dump SLURM data (`slurm_dump.sh`, `slurm_dump_anon.sh`)
+- `tests/` — pytest suite (synthetic inputs; `python -m pytest`)
 - `docs/` — paper PDF + diagram
 - `LICENSE`, `DCO`
 

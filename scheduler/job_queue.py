@@ -149,7 +149,9 @@ class Queue:
                 job_row.Account, 
                 self.qos_objects[job_row.QOS], # This QOS is used for calculating job priority
                 partitions_by_name[job_row.Partition], 
-                self.qos_objects[partitions_by_name[job_row.Partition].qos_name], # This QOS is used for tracking QOS-based TRES quotas
+                # The QOS used for tracking QOS-based limits: the partition's
+                # QOS, or the job's own if the partition has none
+                self.qos_objects[partitions_by_name[job_row.Partition].qos_name or job_row.QOS],
                 job_row.DependencyArg, 
                 job_row.JobName, 
                 job_row.Reason, 
@@ -539,8 +541,12 @@ class Queue:
 
                 if array_ids:
                     if job.dependency.delimiter == "?":
-                        raise NotImplemetedError(
-                            "Not implemented expanding job array ids for OR dependencies"
+                        # A dependency on an array job waits for all of its
+                        # tasks. In an OR list that is one alternative among
+                        # others, which the flat set of job IDs can't express.
+                        raise NotImplementedError(
+                            f"Job {job.jid}: OR ('?') dependency on job array "
+                            f"{unmatched_job_id} is not supported"
                         )
                     job.dependency.conditions[1].update(array_ids)
 
