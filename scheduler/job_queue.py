@@ -149,7 +149,9 @@ class Queue:
                 job_row.Account, 
                 self.qos_objects[job_row.QOS], # This QOS is used for calculating job priority
                 partitions_by_name[job_row.Partition], 
-                self.qos_objects[partitions_by_name[job_row.Partition].qos_name], # This QOS is used for tracking QOS-based TRES quotas
+                # The QOS used for tracking QOS-based limits: the partition's
+                # QOS, or the job's own if the partition has none
+                self.qos_objects[partitions_by_name[job_row.Partition].qos_name or job_row.QOS],
                 job_row.DependencyArg, 
                 job_row.JobName, 
                 job_row.Reason, 

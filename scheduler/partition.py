@@ -63,7 +63,7 @@ class Partitions:
                "prio_tier" : prio_tier, Jobs submitted to a partition with a higher PriorityTier value will be evaluated by the scheduler before 
                                         pending jobs in a partition with a lower PriorityTier value.
                "prio_jobfactor" : prio_jobfactor, Partition factor used by priority/multifactor plugin in calculating job priority.
-               "qos_name": the qos listed with the partition in slurm.conf. This is used for tracking qos-based resource limits.
+               "qos_name": the qos listed with the partition in slurm.conf (None if none). This is used for tracking qos-based resource limits.
                }
         """
 

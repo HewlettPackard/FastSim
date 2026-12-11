@@ -33,8 +33,10 @@ logger = logging.getLogger(__name__)
 
 
 from aux_funcs import (
-    convert_nodelist_to_node_nums, timelimit_str_to_timedelta, convert_to_raw, get_sbatch_cli_arg, split_and_mask_events, print_and_log
+    convert_nodelist_to_node_nums, timelimit_str_to_timedelta, convert_to_raw, get_sbatch_cli_arg, split_and_mask_events, print_and_log,
+    expand_array_job_id,
 )
+from slurm_conf import read_slurm_conf, options as slurm_conf_options
 
 
 class SlurmDataReader:
@@ -111,16 +113,20 @@ class SlurmDataReader:
             usecols=["NodeName", "TimeStart", "TimeEnd", "State", "Reason"]
         )
 
-        # Clean events data and filter events by date (if looking at a subset of jobs for simulation) 
-        # Filter events by TimeEnd, otherwise the simulator will erroneously place nodes in Down state for past events.
-        df_events = df_events.loc[
-            ((df_events.NodeName.notna()) & 
-             (df_events.TimeStart != "Unknown") & 
-             (df_events.TimeEnd >= sim_start))
-        ]
-
+        df_events = df_events.loc[(df_events.NodeName.notna()) & (df_events.TimeStart != "Unknown")].copy()
         df_events.TimeStart = pd.to_datetime(df_events.TimeStart, format="%Y-%m-%dT%H:%M:%S")
-        df_events.TimeEnd = pd.to_datetime(df_events.TimeEnd, format="%Y-%m-%dT%H:%M:%S")
+        # sacctmgr prints TimeEnd "Unknown" for an event still open when the
+        # dump was taken: the node stayed in that state at least until then.
+        # The trace's latest job end (max_sim_t) stands in for the dump time.
+        still_open = df_events.TimeEnd == "Unknown"
+        df_events.TimeEnd = pd.to_datetime(
+            df_events.TimeEnd.where(~still_open), format="%Y-%m-%dT%H:%M:%S"
+        )
+        df_events.loc[still_open, "TimeEnd"] = df_events.loc[still_open, "TimeStart"].clip(lower=max_sim_t)
+
+        # Filter events by TimeEnd, otherwise the simulator will erroneously place nodes in Down state for past events.
+        df_events = df_events.loc[df_events.TimeEnd >= pd.Timestamp(sim_start)]
+
         df_events["Duration"] = df_events.apply(lambda row: (row.TimeEnd - row.TimeStart), axis=1)
         df_events.State = df_events.State.apply(lambda state: "DRAIN" if "DRAIN" in state else "DOWN")
         df_events["Id"] = df_events.NodeName
@@ -241,149 +247,130 @@ class SlurmDataReader:
 
         return merged_df
 
+    def _slurm_conf_definitions(self):
+        """
+        Return the NodeName, NodeSet and PartitionName lines of slurm.conf as
+        {"nodename": [(name, options)], "nodeset": [...], "partitionname": [...]},
+        in file order, with option keys in lowercase. A `NodeName=DEFAULT` or
+        `PartitionName=DEFAULT` line sets defaults for the lines of its kind
+        that follow it, as in SLURM.
+        """
+        definitions = {"nodename": [], "nodeset": [], "partitionname": []}
+        line_defaults = {"nodename": {}, "partitionname": {}}
+        for pairs in read_slurm_conf(self.slurm_conf):
+            kind, name = pairs[0][0].lower(), pairs[0][1]
+            if kind not in definitions:
+                continue
+            line_options = slurm_conf_options(pairs[1:])
+            if kind in line_defaults:
+                if name.upper() == "DEFAULT":
+                    line_defaults[kind].update(line_options)
+                    continue
+                line_options = {**line_defaults[kind], **line_options}
+            definitions[kind].append((name, line_options))
+        return definitions
+
+    def get_partition_max_times(self):
+        """
+        Return {partition name: MaxTime as a timedelta, or None if unlimited}
+        for the partitions in slurm.conf. MaxTime defaults to UNLIMITED.
+        """
+        return {
+            name: timelimit_str_to_timedelta(partition_options.get("maxtime", "UNLIMITED"))
+            for name, partition_options in self._slurm_conf_definitions()["partitionname"]
+        }
+
+    def _expand_node_list(self, node_list, nodesets, all_nids):
+        """
+        Expand a slurm.conf `Nodes=` value to a list of node IDs. It is a
+        comma-separated list whose items are hostlists, NodeSet names or ALL.
+        """
+        nids = []
+        for item in re.split(r",(?![^\[]*\])", node_list):  # commas outside brackets
+            if not item:
+                continue
+            if item.upper() == "ALL":
+                nids.extend(all_nids)
+            elif item in nodesets:
+                nids.extend(nodesets[item])
+            else:
+                nids.extend(convert_nodelist_to_node_nums(item, self.system))
+        return nids
+
     def get_node_and_partition_data_from_slurm_conf(self, considered_partitions):
         """
         Get node and partition data from the slurm.conf file.
         """
+        definitions = self._slurm_conf_definitions()
         partition_data = {}
         nid_features, nodesets, nid_partitions, nid_weight = {}, {}, defaultdict(set), {}
 
-        with open(self.slurm_conf, "r") as f:
-            for line in f:
-                # Skip lines that don't include 'nodename=' (case-insensitive)
-                if not bool(re.match("nodename=", line, flags=re.I)):
-                    continue
-                line = line.strip("\n")
+        for node_names, node_options in definitions["nodename"]:
+            # Features= (SLURM also accepts Feature=); default: no features
+            features = set(filter(None,
+                node_options.get("features", node_options.get("feature", "")).split(",")
+            ))
+            # Weight: higher weight nodes are selected later (default is 1)
+            weight = int(node_options.get("weight", 1))
+            for nid in convert_nodelist_to_node_nums(node_names, self.system):
+                nid_features[nid] = features
+                nid_weight[nid] = weight
 
-                # Convert the string of node names to a list of node names
-                nids = convert_nodelist_to_node_nums(
-                    re.split("nodename=", line, flags=re.I)[1].split(" ")[0], self.system
-                )
+        # From Slurm:
+        # The nodeset configuration allows you to define a name for a specific set of nodes
+        # which can be used to simplify the partition configuration section, especially for
+        # heterogenous or condo-style systems. Each nodeset may be defined by an explicit list
+        # of nodes, and/or by filtering the nodes by a particular configured feature. If both
+        # Feature= and Nodes= are used the nodeset shall be the union of the two subsets.
+        # Note that the nodesets are only used to simplify the partition definitions at present,
+        # and are not usable outside of the partition configuration.
+        for name, nodeset_options in definitions["nodeset"]:
+            nodeset_features = set(filter(None, nodeset_options.get("feature", "").split(",")))
+            members = [nid for nid, features in nid_features.items() if features & nodeset_features]
+            listed = self._expand_node_list(nodeset_options.get("nodes", ""), nodesets, list(nid_features))
+            nodesets[name] = members + [nid for nid in listed if nid not in set(members)]
 
-                # Get the set of features for these nodes (default is empty set)
-                if not bool(re.search("feature=", line, flags=re.I)):
-                    features = set()
-                else:
-                    features = set(
-                        re.split("feature=", line, flags=re.I)[1].split(" ")[0].split(",")
-                    )
+        for name, partition_options in definitions["partitionname"]:
+            # Skip this name if it's not in the considered partitions listed in the configuration file
+            if name not in considered_partitions:
+                continue
 
-                # Get the weight for these nodes (default is 1)
-                if not bool(re.search("weight=", line, flags=re.I)):
-                    weight = 1
-                else:
-                    weight = int(re.split("weight=", line, flags=re.I)[1].split(" ")[0])
+            # Get the priority tier for this partition (default is 1)
+            # From Slurm:
+            # The PriorityTier of the Partition of the job or its Quality Of Service (QOS) can be
+            # used to identify which jobs can preempt or be preempted by other jobs. Slurm offers
+            # the ability to configure the preemption mechanism used on a per partition or per QOS basis.
+            # For example, jobs in a low priority queue may get requeued, while jobs in a medium priority
+            # queue may get suspended.
+            prio_tier = int(partition_options.get("prioritytier", 1))
 
-                # Set the features and the weight for these nodes
-                for nid in nids:
-                    nid_features[nid] = features
-                    nid_weight[nid] = weight
+            # Get the priority job factor for this partition (default is 1)
+            # This is used when calculating a job's priority:
+            # Job_priority = site_factor + (PriorityWeightAge) * (age_factor) +
+            #     (PriorityWeightAssoc) * (assoc_factor) +
+            #     (PriorityWeightFairshare) * (fair-share_factor) +
+            #     (PriorityWeightJobSize) * (job_size_factor) +
+            #     (PriorityWeightPartition) * (priority_job_factor) +   <------ Used here
+            #     (PriorityWeightQOS) * (QOS_factor) +
+            #     SUM(TRES_weight_cpu * TRES_factor_cpu,
+            #         TRES_weight_<type> * TRES_factor_<type>,
+            #         ...)
+            #     - nice_factor
+            prio_jobfactor = int(partition_options.get("priorityjobfactor", 1))
 
-            # Return to the beginning of the file
-            f.seek(0)
-            for line in f:
-                # Skip lines that don't include 'nodeset=' (case-insensitive)
-                if not bool(re.match("nodeset=", line, flags=re.I)):
-                    continue
-                line = line.strip("\n")
+            # The partition QOS, used for QOS-based limits. None if the
+            # partition has none (SLURM's default); the job's own QOS is then
+            # used for limits (see Queue).
+            qos_name = partition_options.get("qos")
 
-                name = re.split("nodeset=", line, flags=re.I)[1].split(" ")[0]
+            # Gather this partition priority data
+            partition_data[name] = {
+                "prio_tier" : prio_tier, "prio_jobfactor" : prio_jobfactor, "qos_name": qos_name
+            }
 
-                # Get the set of features for this nodeset (default is empty set)
-                if not bool(re.search("feature=", line, flags=re.I)):
-                    nodeset_features = set()
-                else:
-                    nodeset_features = set(
-                        re.split("feature=", line, flags=re.I)[1].split(" ")[0].split(",")
-                    )
-
-                # Add nodes to this nodeset if the node's features intersect with the nodeset features
-                # From Slurm:
-                # The nodeset configuration allows you to define a name for a specific set of nodes 
-                # which can be used to simplify the partition configuration section, especially for 
-                # heterogenous or condo-style systems. Each nodeset may be defined by an explicit list 
-                # of nodes, and/or by filtering the nodes by a particular configured feature. If both 
-                # Feature= and Nodes= are used the nodeset shall be the union of the two subsets. 
-                # Note that the nodesets are only used to simplify the partition definitions at present, 
-                # and are not usable outside of the partition configuration. 
-                nodesets[name] = [
-                    nid
-                    for nid, features in nid_features.items()
-                        if features.intersection(nodeset_features)
-                ]
-
-            # Return to the beginning of the file
-            f.seek(0)
-            for line in f:
-                # Skip lines that don't include 'partitionname=' (case-insensitive)
-                if not bool(re.match("partitionname=", line, flags=re.I)):
-                    continue
-                line = line.strip("\n")
-
-                # Get the partition name
-                name = re.split("partitionname=", line, flags=re.I)[1].split(" ")[0]
-
-                # Skip this name if it's not in the considered partitions listed in the configuration file
-                if name not in considered_partitions:
-                    continue
-
-                # Get the priority tier for this partition (default is 1)
-                # From Slurm:
-                # The PriorityTier of the Partition of the job or its Quality Of Service (QOS) can be 
-                # used to identify which jobs can preempt or be preempted by other jobs. Slurm offers 
-                # the ability to configure the preemption mechanism used on a per partition or per QOS basis. 
-                # For example, jobs in a low priority queue may get requeued, while jobs in a medium priority
-                # queue may get suspended. 
-                if not bool(re.search("prioritytier=", line, flags=re.I)):
-                    prio_tier = 1
-                else:
-                    prio_tier = int(re.split("prioritytier=", line, flags=re.I)[1].split(" ")[0])
-
-                # Get the priority job factor for this partition (default is 1)
-                # This is used when calculating a job's priority:
-                # Job_priority = site_factor + (PriorityWeightAge) * (age_factor) +
-                #     (PriorityWeightAssoc) * (assoc_factor) +
-                #     (PriorityWeightFairshare) * (fair-share_factor) +
-                #     (PriorityWeightJobSize) * (job_size_factor) +
-                #     (PriorityWeightPartition) * (priority_job_factor) +   <------ Used here
-                #     (PriorityWeightQOS) * (QOS_factor) +
-                #     SUM(TRES_weight_cpu * TRES_factor_cpu,
-                #         TRES_weight_<type> * TRES_factor_<type>,
-                #         ...)
-                #     - nice_factor
-                if not bool(re.search("priorityjobfactor=", line, flags=re.I)):
-                    prio_jobfactor = 1
-                else:
-                    prio_jobfactor = int(
-                        re.split("priorityjobfactor=", line, flags=re.I)[1].split(" ")[0]
-                    )
-
-                # Need this for quotas
-                if not bool(re.search("QOS=", line, flags=re.I)):
-                    qos_name = 'normal'
-                else:
-                    qos_name = re.split("QOS=", line, flags=re.I)[1].split(" ")[0]
-
-                # Gather this partition priority data
-                partition_data[name] = {
-                    "prio_tier" : prio_tier, "prio_jobfactor" : prio_jobfactor, "qos_name": qos_name
-                }
-
-                # Get a a string defining the nodes available to this partition
-                nodes = re.split(" nodes=", line, flags=re.I)[1].split(" ")[0]
-
-                # If the string of nodes matches a string of nodes used to name a nodeset
-                if nodes in nodesets:
-                    # Then for each node in the nodeset
-                    # ...add this partition to the list of partitions the node is available to
-                    for nid in nodesets[nodes]:
-                        nid_partitions[nid].add(name)
-                else:
-                    # Else, get the list of nodes defined by the string
-                    # ...and for each of these nodes
-                    for nid in convert_nodelist_to_node_nums(nodes, self.system):
-                        # add this partition to the list of partitions the node is available to
-                        nid_partitions[nid].add(name)
+            # Add this partition to each of its nodes' partitions
+            for nid in self._expand_node_list(partition_options.get("nodes", ""), nodesets, list(nid_features)):
+                nid_partitions[nid].add(name)
 
         # Normalize the priority job factor by dividing by the maximum value
         max_partition_prio = max(data["prio_jobfactor"] for data in partition_data.values())
@@ -688,7 +675,18 @@ class SlurmDataReader:
         # Bracket assignment: Elapsed may not pre-exist as a column (attribute
         # assignment cannot create it, only overwrite)
         df_jobs["Elapsed"] = df_jobs.End - df_jobs.Start
-        df_jobs.Timelimit = df_jobs.Timelimit.apply(lambda row: timelimit_str_to_timedelta(row))
+        df_jobs.Timelimit = df_jobs.Timelimit.apply(timelimit_str_to_timedelta)
+        unlimited = df_jobs.Timelimit.isna()
+        if unlimited.any():
+            # As SLURM's backfill plans it (backfill.c): a job with no time
+            # limit runs to its partition's MaxTime, or a year if the
+            # partition is unlimited too.
+            year = timedelta(days=365)
+            max_times = self.get_partition_max_times()
+            df_jobs.loc[unlimited, "Timelimit"] = df_jobs.loc[unlimited, "Partition"].map(
+                lambda partition: max_times.get(partition) or year
+            )
+            print_and_log(logger, f"{unlimited.sum()} jobs with an unlimited time limit given their partition's MaxTime")
         
         if initialize:
             # Filtering jobs to include only jobs starting after sim start date
@@ -896,27 +894,7 @@ class SlurmDataReader:
         )
 
         # Create a list of jobs in the place of job arrays
-        df_jobs.JobID = df_jobs.JobID.apply(
-            lambda row: (
-                [row.replace("[", "").replace("]", "")]
-                if( "-" not in row and "," not in row) or ":" in row 
-                else [
-                    row.split("[")[0]  + str(num)#]
-                    for num in [
-                        index
-                        for entry in row.split("_[")[1].strip("]").split("%")[0].split(",")
-                            for index in range(
-                                int(entry.split("-")[0]),
-                                (
-                                    int(entry.split("-")[1])
-                                    if len(entry.split("-")) == 2
-                                    else int(entry.split("-")[0]) + 1
-                                )
-                            )
-                    ]
-                ]
-            )
-        ) 
+        df_jobs.JobID = df_jobs.JobID.apply(expand_array_job_id)
 
         # Create a new row for each job in the array
         num_jobs_with_arrs = len(df_jobs)
