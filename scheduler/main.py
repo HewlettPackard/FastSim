@@ -35,6 +35,11 @@ from aux_funcs import job_history_to_df
 from controller import Controller
 from logging_setup import setup_run_logs
 
+
+class SimulationStopped(Exception):
+    """The slice buffer was closed (client END or Ctrl-C), so the simulator stops."""
+
+
 class SliceBuffer:
     """
     Thread-safe strict-lockstep buffer for per-second slices.
@@ -44,6 +49,9 @@ class SliceBuffer:
       - Consumer (Digital Twin) calls GET(t) in order and server calls ack(t) after reply.
       - Backpressure: publish() blocks while (t - last_acked_t) >= capacity_seconds.
       - Memory is bounded: on ack(t), drop all slices < last_acked_t.
+      - The producer can run at most capacity - 1 seconds past last_acked_t, so
+        get(t) rejects a t beyond that instead of waiting forever.
+      - close(error) records why the simulation ended, and get() reports it.
     """
     def __init__(self, capacity_seconds=900):
         self.capacity = int(capacity_seconds)
@@ -51,9 +59,11 @@ class SliceBuffer:
         self.max_published_t = -1   # largest t published so far
         self.last_acked_t = -1      # largest t acknowledged by client
         self.closed = False
+        self.error = None           # why the simulation failed, if it did
         self._cv = threading.Condition()
 
-    # Called by the simulator thread after each step
+    # Called by the simulator thread after each step. Returns False if the
+    # buffer is closed, so the simulator can stop.
     def publish(self, t: int, running_ids):
         with self._cv:
             # Strict backpressure: don't let producer get ahead by >= capacity
@@ -61,12 +71,13 @@ class SliceBuffer:
                 self._cv.wait()
 
             if self.closed:
-                return
+                return False
 
             self.buf[t] = list(running_ids)
             if t > self.max_published_t:
                 self.max_published_t = t
             self._cv.notify_all()
+            return True
 
     # Called by the server thread when a client requests t
     def get(self, t: int):
@@ -74,10 +85,18 @@ class SliceBuffer:
             # Disallow going backwards (older than last ack)
             if t < self.last_acked_t:
                 raise RuntimeError(f"requested t={t} < last_acked_t={self.last_acked_t}")
+            # The producer blocks at last_acked_t + capacity, so a later t would never arrive
+            if t >= self.last_acked_t + self.capacity:
+                raise RuntimeError(
+                    f"requested t={t} is beyond the buffer: at most t={self.last_acked_t + self.capacity - 1} "
+                    f"until a later t is acknowledged (--buffer_seconds {self.capacity})"
+                )
             # Wait until t is produced or simulation is closed
             while not self.closed and t > self.max_published_t:
                 self._cv.wait()
             if self.closed and t > self.max_published_t:
+                if self.error:
+                    raise RuntimeError(f"simulation failed after t={self.max_published_t}: {self.error}")
                 raise RuntimeError(f"simulation finished; latest available t={self.max_published_t}, requested t={t}")
             return list(self.buf[t])
 
@@ -92,8 +111,10 @@ class SliceBuffer:
                     self.buf.pop(k, None)
             self._cv.notify_all()
 
-    def close(self):
+    def close(self, error=None):
         with self._cv:
+            if error and self.error is None:
+                self.error = error
             self.closed = True
             self._cv.notify_all()
 
@@ -108,16 +129,25 @@ class PublishingController(Controller):
         self._slices = slice_buffer
         self._epoch = self.init_time
         self._last_pub_t = -1
+        self._last_running_ids = []
         # Publish initial state (t=0)
         self._maybe_publish()
 
     def _maybe_publish(self):
+        """
+        Publish a slice for every whole second crossed since the last step.
+        The running set changes only at steps, so the seconds before this
+        step keep the set left by the previous step, and this step's second
+        gets the set after this step.
+        """
         sec = int((self.time - self._epoch).total_seconds())
         running_ids = [job.jid for job in self.running_jobs]
-        # Fill every whole second crossed since last publish
         for t in range(self._last_pub_t + 1, sec + 1):
-            self._slices.publish(t, running_ids)
+            ids = running_ids if t == sec else self._last_running_ids
+            if not self._slices.publish(t, ids):
+                raise SimulationStopped()
             self._last_pub_t = t
+        self._last_running_ids = running_ids
 
     def _step(self, run_main_and_resv_scheduler, sched_depth, bf, fairtree):
         super()._step(run_main_and_resv_scheduler, sched_depth, bf, fairtree)
@@ -172,7 +202,7 @@ def serve(controller: PublishingController, slices: SliceBuffer, endpoint: str):
     REQ/REP server with strict lockstep:
       - GET  { "t": int }  -> { "t": int, "running_ids": [str, ...] } then ack(t)
       - INIT               -> { "init_time": ISO8601 }
-      - HEALTH             -> { "latest_t": int, "last_acked_t": int, "closed": bool }
+      - HEALTH             -> { "latest_t": int, "last_acked_t": int, "closed": bool, "error": str|null }
       - END                -> { "ok": true }
     """
     ctx = zmq.Context.instance()
@@ -198,7 +228,8 @@ def serve(controller: PublishingController, slices: SliceBuffer, endpoint: str):
                 sock.send_json({
                     "latest_t": slices.max_published_t,
                     "last_acked_t": slices.last_acked_t,
-                    "closed": slices.closed
+                    "closed": slices.closed,
+                    "error": slices.error,
                 })
             elif op == "END":
                 sock.send_json({"ok": True})
@@ -208,8 +239,59 @@ def serve(controller: PublishingController, slices: SliceBuffer, endpoint: str):
         except Exception as e:
             sock.send_json({"error": str(e)})
 
+    sock.close(linger=1000)
     print("[FastSim] Server exiting…")
 
+
+
+def start_simulation(controller, slices: SliceBuffer, output="", max_steps=0):
+    """
+    Run the simulation in a background thread and return the thread.
+
+    When the simulation ends, or stops because the buffer was closed
+    (client END or Ctrl-C stop it at its next step), the job history is
+    saved to output (if given), as in offline mode, and then the buffer is
+    closed. So by the time clients see "simulation finished", the results
+    are saved. If the simulation or the save raises, the error is recorded
+    in the buffer and clients get it instead of "simulation finished"; a
+    failed simulation saves nothing.
+    """
+    def _run():
+        try:
+            try:
+                controller.run_sim(max_steps=max_steps)
+                print("\n[FastSim] Simulation finished.")
+            except SimulationStopped:
+                print(f"\n[FastSim] Session ended; simulation stopped at {controller.time}.")
+            if output:
+                print(f"[FastSim] Saving job history to {output}")
+                job_history_to_df(controller.job_history).to_pickle(output)
+        except Exception as e:
+            traceback.print_exc()
+            slices.close(error=f"{type(e).__name__}: {e}")
+            print("[FastSim] Simulation failed.")
+        finally:
+            slices.close()
+
+    sim_thread = threading.Thread(target=_run, daemon=True)
+    sim_thread.start()
+    return sim_thread
+
+
+def install_pause_handler(controller):
+    """
+    Ctrl-C pauses the simulation and opens the interactive shell; a second
+    Ctrl-C while paused aborts. Command-line offline mode only.
+    """
+    def _sigint(signum, frame):
+        if not controller.paused:
+            print("\n[SIM] Pausing…  (Ctrl-C again to abort)\n")
+            controller.pause()
+        else:
+            print("\n[SIM] Aborting immediately!\n")
+            sys.exit(1)
+
+    signal.signal(signal.SIGINT, _sigint)
 
 
 def main(args):
@@ -218,19 +300,12 @@ def main(args):
         slices = SliceBuffer(capacity_seconds=args.buffer_seconds)
         controller = PublishingController(
             args.config_file, args.output,
+            run_logs=setup_run_logs(args.output) if args.output else None,
             slice_buffer=slices
         )
 
         # Simulator in background; will block itself via slices.publish when client is behind
-        def _run():
-            try:
-                controller.run_sim(max_steps=args.max_steps)
-            finally:
-                slices.close()
-                print("[FastSim] Simulation finished; slices closed.")
-
-        sim_thread = threading.Thread(target=_run, daemon=True)
-        sim_thread.start()
+        sim_thread = start_simulation(controller, slices, args.output, args.max_steps)
 
         # Handle Ctrl-C gracefully
         def _sigint(signum, frame):
@@ -240,7 +315,14 @@ def main(args):
 
         signal.signal(signal.SIGINT, _sigint)
 
-        serve(controller, slices, args.endpoint)
+        try:
+            serve(controller, slices, args.endpoint)
+        finally:
+            # Stop the simulator at its next step and wait for it to save.
+            slices.close()
+            sim_thread.join()
+        if slices.error:
+            sys.exit(1)
         return
 
     # Offline mode
@@ -249,6 +331,7 @@ def main(args):
     controller = Controller(
         args.config_file, args.output, run_logs=run_logs
     )
+    install_pause_handler(controller)
 
     controller.run_sim(max_steps=args.max_steps)
     print_sim_result(controller)

@@ -273,7 +273,7 @@ Tip: Always provide `--output`. In offline mode FastSim saves the final job hist
 FastSim includes an interactive “pause-time” object browser that lets you inspect the live simulator state while it’s running.
 
 ### How to pause and resume
-- Press `Ctrl-C` once during a run to pause and drop into the inspector.
+- Press `Ctrl-C` once during an offline run to pause and drop into the inspector. (In serve mode, `Ctrl-C` stops the server instead; see below. A `Controller` used as a library installs no handler.)
 - Type `resume` (or `exit`, `quit`, `q`) to leave the inspector and continue the simulation.
 - Press `Ctrl-C` again (or interrupt the process normally) if you want to abort the run entirely.
 
@@ -405,15 +405,20 @@ Run:
 
 - `--endpoint` can be `ipc:///...` or `tcp://0.0.0.0:5555`
 - `--buffer_seconds` controls how far ahead the simulator can run without client ACKs
+- `--output results.pkl` is optional in serve mode. With it, the run writes logs next to it (as offline mode does), checkpoints, and saves the job history when the simulation ends or is stopped. Without it, nothing is written.
+- When the client sends `END`, or on `Ctrl-C`, the simulation stops at its next step, saves (with `--output`), and the server exits.
+- If the simulation fails, the error is printed on the server, returned to the client (below), and the server exits with status 1 after `END`. Nothing is saved.
 
 ### ZMQ protocol (REQ/REP)
 
 Requests are JSON objects:
 
 - `{"op":"INIT"}` → `{"init_time":"<ISO8601>"}`
-- `{"op":"HEALTH"}` → `{"latest_t": int, "last_acked_t": int, "closed": bool}`
+- `{"op":"HEALTH"}` → `{"latest_t": int, "last_acked_t": int, "closed": bool, "error": str | null}`
 - `{"op":"GET", "t": <int>}` → `{"t": <int>, "running_ids": ["<jobid_str>", ...]}`
   After replying, the server ACKs t internally (strict lockstep).
+  `t` must be below `last_acked_t + buffer_seconds`, since the simulator waits for an ACK before running further.
+  Once the simulation has ended, a `t` past the last slice gets `{"error": "simulation finished; ..."}`, or `{"error": "simulation failed after t=...: <exception>"}` if it failed.
 - `{"op":"END"}` → `{"ok": true}`
 
 ---
