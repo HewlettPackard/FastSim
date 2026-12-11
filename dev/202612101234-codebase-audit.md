@@ -789,7 +789,30 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 - Phase 4 (SLURM fidelity): check every item marked "phase 4" in this note
   against SLURM documentation and source, and record each as confirmed
   divergence, matches SLURM, or out of scope. Then phase 5 (triage into fix
-  issues for maintainer review before opening).
+  issues for maintainer review before opening). Checklist:
+  - Priority: tie-break by job ID in `sort_job_queue2` (P1); `PriorityFlags`
+    including `MAX_TRES`, and integer truncation (P2); job-size factor
+    formula (R5).
+  - Fair Tree: tie handling across non-siblings and sibling sort order (F4);
+    usage in TRES billing units, not node-seconds (F3).
+  - Main scheduler: what `schedule()` does on submit without `defer` (L2,
+    CF2); `sched_min_interval` measured from the end of any pass (L3);
+    partition-failed node withholding (`fail_by_part`, open lead).
+  - Backfill: `bf_resolution` rounding of planned start/end (B2);
+    `bf_continue` behaviour on node/job state change (B3); one
+    priority-ordered list vs reservation jobs first (B7).
+  - Reservations: nodes must be in both partition and reservation (R2,
+    phase 2 lead); jobs whose reservation has ended (held/rejected vs moved
+    to general nodes, R2).
+  - Topology: `TopologyParam=dragonfly` entry verbatim; SLURM's default
+    `max_switch_wait` (MS1, CF2).
+  - Cancellation: early cancellation of jobs with a recorded cancel time
+    (open lead; matters after DR1).
+  - Node events: the 7 post-hoc job/event mismatches; confirm L1 lateness
+    explains them if it matters.
+  - Use the web-fetch agent for docs (slurm.conf, sbatch, priority_multifactor,
+    fair_tree, sched_config) and the SchedMD GitHub source; per the
+    submitline-is-cli-only memory, check docs before any fidelity claim.
 - R8 and R9 are likely the largest output changes found so far and haven't
   been measured; per the decision above, measure them in the fix phase.
 - Maintainer decisions so far: R1 → Option A (dump reservation
