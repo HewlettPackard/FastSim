@@ -111,6 +111,14 @@ job end (`max_sim_t`, already passed to `get_node_events` but unused),
 which stands in for the dump time: the node stayed in that state at least
 until then. The filter now compares timestamps, not strings.
 
+The dump scripts don't record when the dump was taken, so the latest job
+end is only a stand-in. Agreed in review (2026-12-11): the scripts will
+write the query time to the dump folder, in local time like the dumps,
+and the reader will use it for open events, keeping the latest job end as
+the fallback. That is part of #22 (comment added there). The same
+recorded time can serve #29, since jobs still running at dump time
+(`End = Unknown`) are dropped today.
+
 Not done here: the upper bound on loaded events. The sim currently keeps
 running past `sim_end` until every job finishes, so events after
 `sim_end` can affect jobs placed after it, and dropping them could move
@@ -173,8 +181,8 @@ reader:
 
 **Partition without `QOS=`.** It used to get QOS `normal` as its
 partition QOS. SLURM gives it none, and the job's own QOS limits apply.
-The simulator enforces only one QOS per job, the partition's (Q7, no
-issue yet), so a partition without a QOS now uses the job's QOS for
+The simulator enforces only one QOS per job, the partition's (Q7, now
+#46), so a partition without a QOS now uses the job's QOS for
 limits: `qos_name` is None, and `Queue` falls back to `job_row.QOS`. The
 results column `partition_qos` then shows the job's QOS. The old
 behaviour applied `normal`'s limits to every job in such a partition,
@@ -229,5 +237,12 @@ whatever its QOS. All Kestrel partitions set `QOS=`.
 - #29 (R8): add the upper bound on loaded node events once the sim stops
   at `sim_end`.
 - #18: Q13 (multi-condition dependencies).
-- Q7 (job QOS limits not enforced when the partition has a QOS) remains
-  without an issue, as triaged.
+- #46 (Q7, opened after the #15 review on 2026-12-11): SLURM resolves
+  each limit separately, taking the first definition in the order
+  partition QOS, job QOS, user association, account associations, root,
+  partition (`resource_limits.shtml`; `OverPartQOS` swaps the first
+  two). The sim enforces one QOS per job, so a job-QOS limit the
+  partition QOS doesn't set is ignored. Non-binding on Kestrel. Planned
+  after #18.
+- #22: record the dump time in the dump scripts and use it for open node
+  events (above).

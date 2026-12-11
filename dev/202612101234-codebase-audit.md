@@ -992,7 +992,9 @@ keeps the engine fixes' deltas comparable with the audit's numbers.
   RS4. DR5 is covered by ND3 in #42.
 - **Deferred divergences.** No issue unless the maintainer wants one:
   - Q6, stale sort between length changes (small);
-  - Q7, the job QOS's limits are not enforced (non-binding at this site);
+  - Q7 moved to #46 after the #15 review (2026-12-11): SLURM resolves each
+    limit separately along partition QOS → job QOS → associations, so a
+    job-QOS limit the partition QOS doesn't set is ignored by the sim;
   - Q10, `--begin`, `--nodelist` and `--exclude` are not enforced (a feature);
   - CF2, the interactive-job `defer` path (needs interactive jobs identified from the submit line);
   - F3, billing for shared or mixed nodes (matches at this site; revisit if shared partitions are simulated).
@@ -1095,6 +1097,9 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     in #15;
   - CF2 addition (#15's note): built-in `sched_min_interval` was
     2,000,000 µs, SLURM's default is 2 µs; fixed in #15.
+  - From the #15 review (2026-12-11): Q7 now has an issue, #46 (planned
+    after #18); recording the dump time in the dump scripts was added to
+    #22.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
