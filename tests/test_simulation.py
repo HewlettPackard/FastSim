@@ -4,37 +4,16 @@ from datetime import timedelta
 from aux_funcs import job_history_to_df
 from controller import Controller
 from logging_setup import setup_run_logs
-
-JOB_HEADER = "JobID|Submit|Start|End|State|Partition|User|Account|ReqNodes|AllocNodes|Timelimit|QOS"
+from sim_inputs import job, write_inputs
 
 
 def run_sim(tmp_path, slurm_conf, jobs, qos_dump=None):
     """Run the simulator on synthetic inputs; return the results DataFrame."""
-    (tmp_path / "slurm.conf").write_text(slurm_conf)
-    (tmp_path / "jobs.csv").write_text("\n".join([JOB_HEADER, *jobs]) + "\n")
-    yaml = (
-        f'job_dump: "{tmp_path}/jobs.csv"\n'
-        f'slurm_conf: "{tmp_path}/slurm.conf"\n'
-        'considered_partitions: ["p"]\n'
-        "sim_start: '2024-01-02T00:00:00'\n"
-        "sim_end: '2024-01-03T00:00:00'\n"
-    )
-    if qos_dump:
-        (tmp_path / "qos.csv").write_text(qos_dump)
-        yaml += f'qos_dump: "{tmp_path}/qos.csv"\n'
-    (tmp_path / "sim.yaml").write_text(yaml)
+    config = write_inputs(tmp_path, jobs, slurm_conf=slurm_conf, qos_dump=qos_dump)
     output = tmp_path / "results.pkl"
-    controller = Controller(str(tmp_path / "sim.yaml"), str(output), run_logs=setup_run_logs(output))
+    controller = Controller(config, str(output), run_logs=setup_run_logs(output))
     controller.run_sim()
     return job_history_to_df(controller.job_history).set_index("jid")
-
-
-def job(jid, submit_minute, user, qos):
-    """A 2-node, 1-hour job submitted at 00:<submit_minute> on 2024-01-02."""
-    return (
-        f"{jid}|2024-01-02T00:{submit_minute:02d}:00|2024-01-02T00:30:00|2024-01-02T01:30:00"
-        f"|COMPLETED|p|{user}|a|2|2|02:00:00|{qos}"
-    )
 
 
 def test_partition_without_qos_enforces_the_jobs_qos_limits(tmp_path):
