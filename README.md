@@ -55,6 +55,7 @@ Some notable behaviors are not implemented (or only partially approximated):
 - Full topology-aware placement
 - Job preemption
 - Heterogeneous jobs
+- OR (`?`) dependencies on a job array (the run stops with `NotImplementedError`)
 - Many SLURM flags/edge-case reservation behaviors
 
 FastSim aims to be “right enough” for aggregate scheduling research on a given system/workload once calibrated, not a drop-in replacement for SLURM.

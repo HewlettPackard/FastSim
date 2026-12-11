@@ -539,8 +539,12 @@ class Queue:
 
                 if array_ids:
                     if job.dependency.delimiter == "?":
-                        raise NotImplemetedError(
-                            "Not implemented expanding job array ids for OR dependencies"
+                        # A dependency on an array job waits for all of its
+                        # tasks. In an OR list that is one alternative among
+                        # others, which the flat set of job IDs can't express.
+                        raise NotImplementedError(
+                            f"Job {job.jid}: OR ('?') dependency on job array "
+                            f"{unmatched_job_id} is not supported"
                         )
                     job.dependency.conditions[1].update(array_ids)
 

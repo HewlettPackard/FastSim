@@ -24,7 +24,6 @@ from datetime import date, datetime, timedelta
 
 import re # Needed for parsing node IDs
 import itertools # Needed for parsing node IDs
-import traceback
 
 import numpy as np
 import pandas as pd
@@ -73,31 +72,28 @@ def job_history_to_df(job_history):
     drift.
     """
     jobs = []
-    for i, job in enumerate(job_history):
-        print(f'Adding job {str(i).rjust(6)} of {len(job_history)}', end='\r')
-        try:
-            job_dict = {}
-            for key, value in job.__dict__.items():
-                if key == 'assoc':
-                    continue
-                elif key in ['qos', 'partition', 'partition_qos']:
-                    job_dict[key] = value.name
-                elif key == 'state':
-                    job_dict[key] = value.name
-                elif key == 'dependency':
-                    job_dict[key] = None if value is None else value.raw
-                elif key == 'assigned_nodes':
-                    job_dict[key] = sorted(node.nid for node in value)
-                elif key == 'node_timeline':
-                    job_dict[key] = [(str(ts), cnt) for ts, cnt in value]
-                elif key == 'wait_history':
-                    job_dict[key] = [(str(ts), reason) for ts, reason in value]
-                else:
-                    job_dict[key] = value
-            jobs.append(job_dict)
-        except Exception:
-            print(f'Error while adding job {i} of {len(job_history)}')
-            traceback.print_exc()
+    for job in job_history:
+        # No per-job exception handling: a job that can't be converted must
+        # stop the save, not silently go missing from the results.
+        job_dict = {}
+        for key, value in job.__dict__.items():
+            if key == 'assoc':
+                continue
+            elif key in ['qos', 'partition', 'partition_qos']:
+                job_dict[key] = value.name
+            elif key == 'state':
+                job_dict[key] = value.name
+            elif key == 'dependency':
+                job_dict[key] = None if value is None else value.raw
+            elif key == 'assigned_nodes':
+                job_dict[key] = sorted(node.nid for node in value)
+            elif key == 'node_timeline':
+                job_dict[key] = [(str(ts), cnt) for ts, cnt in value]
+            elif key == 'wait_history':
+                job_dict[key] = [(str(ts), reason) for ts, reason in value]
+            else:
+                job_dict[key] = value
+        jobs.append(job_dict)
 
     # Guard: fail loudly rather than write a results file that needs the
     # simulator's classes to load (e.g. a new Job attribute holding an object).
