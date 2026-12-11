@@ -920,7 +920,7 @@ Tier 1 (schedule byte-identical):
 | #13 | (existing) Output paths outside the repo; add PP4 by comment | #13, PP4 | none | — | — |
 | T4 | Job-queue holds, dependencies and limits | Q1, Q2, Q3, Q5, Q9 | none in baseline (latent); tests | — | — |
 | T5 | Latent crashes and input errors in reservation handling | C2, B4, DR6 | none in baseline (latent); tests | — | — |
-| T6 | Move power-aware priority into a plug-in (it currently cannot be enabled) | C3 | none for runs without the plug-in; plug-in baseline | T1 | decided: plug-in; interface by design comment |
+| T6 | Move power-aware priority into a plug-in (it currently cannot be enabled) | C3 | none for runs without the plug-in; plug-in baseline | T1 | decided: plug-in (power accounting stays in core); interface by design comment |
 | T7 | Remove system-specific code from `scheduler/` | S-list (except rack, T23, and the 256 literal, T18), C4, `configs/hpe_configs/` | none (Kestrel config gains the moved settings) | T1 (rule) | decided: remove HPE modes |
 | T8 | Dump scripts and data policy | SC1, SC2, DR3 (dump side), D-list, hard-coded dates, site path | none (scripts) | — | decided: clean up going forward, no history rewrite |
 | T9 | Hygiene and docs drift | L5, RS3, I2, I3, Q11 (rest), F6, PT3, DR7, CF4, IS1, main-loop `min()` fold, `_print_stats` hour-of-day | none | — | — |
@@ -934,7 +934,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 |---|---|---|---|---|---|
 | T13 | `default_queue_depth` lost when parsing SchedulerParameters; delta report tool | R7 | measured (3b): 20% of starts move, mostly by seconds; mean wait 5.140 → 5.142 h | — | — |
 | T14 | Initial state at sim start | R9, R10 | not measured | — | — |
-| T15 | Jobs still pending at `sim_end` are dropped | R8 | not measured (likely large) | T12 (metrics) | cool-down with real arrivals (proposed) |
+| T15 | Jobs still pending at `sim_end` are dropped | R8 | not measured (likely large) | T12 (metrics) | decided: keep all jobs, stop at `sim_end`, window-truncated metrics |
 | T16 | Node-down shrink/terminate leaks QOS quota, power and energy | R3 | harness: quota and power drift (3a) | — | — |
 | T17 | Fair Tree ties | R4 (bug), F4, F5 | not measured (R4 likely large) | — | F4 is a divergence |
 | T18 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | not measured | — | decided: SLURM whole-cluster formula |
@@ -944,9 +944,9 @@ Tier 2 (behaviour-changing; one PR per finding):
 | T22 | SchedulerParameters limits not modelled | L4 | — (feature) | T21 | priority vs other work |
 | T23 | Make the same-rack wait configurable | MS1 (decided), PT1, MS2, wait clock (4.5, DR11) | `max_switch_wait: 0` measured (3a.1) | — | decided: default `all`; revisit after T24 |
 | T24 | Honour per-job `--switches` | MS1 follow-up, 4.5 dragonfly rule | — (feature) | T23 | — |
-| T25 | Jobs cancelled while pending never enter the sim | DR1, DR12, early cancellation | not measured (35% of window submissions) | T4 (Q2) | decided: never-run jobs never start; variant A/B pending |
+| T25 | Jobs cancelled while pending never enter the sim | DR1, DR12, early cancellation | not measured (35% of window submissions) | T4 (Q2) | decided: never-run jobs queue until their cancel time, never start (B) |
 | T26 | Reservations active at sim end are dropped | R1 + Option A (decided), `initialize` start filter | partial (3a.3: mean 5.14 → 5.81 h, machine-wide reservation excluded) | T5, new dumps | — |
-| T27 | Reservation jobs ignore their partition and fall back to general nodes while the reservation is active | R2, RS1 | not measured | T26 | hold race not modelled (proposed) |
+| T27 | Reservation jobs ignore their partition and fall back to general nodes while the reservation is active | R2, RS1 | not measured | T26 | decided: hold race not modelled |
 | T28 | DRAIN is modelled as a hard failure | FD1, FD1′, ND3 | not measured | T16 | decided: DRAIN lets jobs finish; DOWN keeps the swap model |
 | T29 | Fairshare starting state | F1, F2/DR3 (filter side) | not measured | T8 (DR3 dump side) | decided: seed by perfect replay; adopt only if evaluation beats a clean slate |
 | T30 | Design: revisit the node-failure model (same work as the machine) | ND1, ND2 | — (design discussion) | T28 | design |
@@ -1001,37 +1001,43 @@ keeps the engine fixes' deltas comparable with the audit's numbers.
 
 ### Decisions for the maintainer
 
-Answered 2026-12-10:
+All answered 2026-12-10 (two rounds):
 1. **Issue granularity:** bundled issues, one PR per behaviour change.
    Agreed.
 2. **pytest in T1:** agreed.
 3. **T6 power-aware priority:** research customisation, so it lives in a
    plug-in. That settles where the weight comes from: the plug-in's own
    config. Core stops reading `PriorityWeightPower` and drops the
-   `--power_*` flags. It is also the first concrete need for the plug-in
-   mechanism, so the interface goes to a design comment. Open for that
-   comment: whether power **accounting** (`power_usage`, energy, the power
-   CSV) moves with it.
+   `--power_*` flags. Power **accounting** (`power_usage`, energy, the
+   power CSV) stays in core. This is the first concrete need for the
+   plug-in mechanism, so the interface goes to a design comment.
 4. **T7 HPE modes:** remove. Agreed.
 5. **T8 data in public history:** clean up going forward; no rewrite.
-6. **T15 R8:** "censor" was unclear. Revised proposal: keep simulating past
-   `sim_end` with real arrivals continuing (a cool-down), until every
-   window job has started. Metrics cover window-submitted jobs only.
-   Awaiting confirmation.
+6. **T15 R8.** Rejected: a cool-down that keeps simulating past `sim_end`
+   until every window job has started. The maintainer's point: as those
+   jobs start, the cluster empties, so they land in slots that wouldn't
+   really have been open, and only the window matters. What R8 actually
+   breaks is the queue **during** the window: jobs that really waited past
+   the end are missing, so every other job sees less contention.
+   Decided:
+   - input every job queued at sim start or submitted by `sim_end`,
+     whatever its real start;
+   - stop at `sim_end`, writing unstarted jobs to the output with no
+     start;
+   - metrics treat the sim and the trace alike: wait truncated at
+     `sim_end` (`min(start, sim_end) − submit`), plus the count of jobs
+     not started by `sim_end`. Averaging only over started jobs would drop
+     the longest waiters again.
 7. **T18 R5:** SLURM's whole-cluster formula. Agreed.
 8. **T23:** default `all`; revisit `requested` after T24. Agreed.
 9. **T25 early cancellation:** under the same-work rule, jobs that never
-   ran must never start in the sim. Jobs cancelled while running replay
-   their recorded runtime as now. Two variants remain:
-   - **B (proposed):** queue the job until its recorded cancel time, and
-     skip it whenever it is selected to start;
-   - **A (current code's intent):** remove it the first time it could
-     start.
-
-   Awaiting a choice.
-10. **T27 hold race:** needed explaining. Proposed: after a job's
-    reservation ends it schedules as an ordinary job in its partition, and
-    SLURM's rare admin-hold case is not modelled. Awaiting confirmation.
+   ran never start in the sim. Variant B: the job is queued until its
+   recorded cancel time, then cancelled, and is skipped whenever it is
+   selected to start (no start, no partition block). Jobs cancelled while
+   running replay their recorded runtime as now.
+10. **T27 hold race:** after a job's reservation ends it schedules as an
+    ordinary job in its partition. SLURM's rare admin-hold case is not
+    modelled.
 11. **T28:** DRAIN lets running jobs finish; DOWN keeps the swap model.
     The swap model was a deliberate way to preserve work and is to be
     revisited for a better design (T30, which takes ND1 and ND2).
@@ -1074,9 +1080,9 @@ Noted while reading `_sched_main`, `_sched_reservations` and
 - Phase 5 (triage) is drafted: plan, tables and decisions in "Phase 5:
   triage" above. The full issue bodies (T1–T30 and a comment for #13) are
   in the session scratchpad (`triage/issue-drafts.md`). If that file is
-  lost, regenerate the bodies from the tables. Decisions 1–5, 7, 8, 11
-  and 12 are answered. **Waiting on the maintainer** for 6 (T15 cool-down),
-  9 (T25 variant A/B) and 10 (T27), and for approval to open the issues.
+  lost, regenerate the bodies from the tables. All 12 decisions are
+  answered and folded into the drafts. **Waiting on the maintainer's
+  approval** to open the issues.
 
   After approval:
   1. Open the issues and the #13 comment.
