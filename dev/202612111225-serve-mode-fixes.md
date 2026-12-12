@@ -125,21 +125,51 @@ controller exists) is now a plain `KeyboardInterrupt` abort. Before, it set
 
 ### SV2 (new): a GET beyond the buffer hung forever
 
-The producer blocks while `t - last_acked_t >= capacity`, so it can
-publish up to `last_acked_t + capacity - 1`. `get(t)` for a later `t`
-waited for a slice that could never come, and the producer waited for an
-ACK that could never come. With the default 900 s buffer, a client that
-skipped ahead 900 s or more deadlocked silently. `get` now raises
-"requested t=<t> is beyond the buffer: at most t=<limit> until a later t
-is acknowledged (--buffer_seconds <capacity>)", and the client gets it as an
-`error` reply. The README documents the limit.
+**How the buffer works.** The client asks for seconds in order (t=0, 1,
+2, …), and each second the server answers counts as acknowledged. The
+simulator runs ahead of the client, but at most `--buffer_seconds`
+(default 900) past the last acknowledged second; then it waits. That wait
+is normal backpressure. A client asking for every second, or for small
+jumps, always asks for a second the simulator has reached or soon will,
+however far ahead it is. That is how serve mode was used, and it is
+unchanged.
 
-### SV3 (new): slices were stamped with the next step's running set
+**The case that hung.** A client that jumps `--buffer_seconds` or more
+past the last second it acknowledged. Example: it acknowledges t=100 and
+then asks for t=1000. The simulator stops at t=999 and waits for an
+acknowledgement newer than 100. The client waits for t=1000, which the
+simulator won't produce until it gets that acknowledgement. Both waited
+forever, silently. In code: the producer blocks while
+`t - last_acked_t >= capacity`, so it can publish up to
+`last_acked_t + capacity - 1`, and `get(t)` for a later `t` waited for a
+slice that could never come.
 
-`_maybe_publish` runs after each step and filled every whole second since
-the previous step with the running set *after* this step. The running set
-only changes at steps, so the seconds between two steps should show the set
-left by the previous step. Only the step's own second gets the new set.
+**Now** `get` refuses such a `t` at once: "requested t=<t> is beyond the
+buffer: at most t=<limit> until a later t is acknowledged
+(--buffer_seconds <capacity>)". The client gets it as an `error` reply,
+the simulator is unaffected, and the client can carry on with a smaller
+`t` (the CLI test does exactly that). The README documents the limit.
+Found while writing that test, whose first draft jumped straight to
+t=1800.
+
+### SV3 (new): slices showed starts and finishes early
+
+The simulator doesn't tick every second; it jumps from event to event.
+Slices exist for every second, so after each step the server fills in the
+seconds since the previous step. It filled them with the running set
+*after* this step. Example: steps at 10:00:00 and 10:00:30, and job X
+starts at 10:00:30.
+
+| Seconds | Before (wrong) | Now |
+|---|---|---|
+| 10:00:01 – 10:00:29 | X running | X not running |
+| 10:00:30 | X running | X running |
+
+So X appeared to start 29 s early. A job ending at 10:00:30 likewise
+disappeared from the slices 29 s early. The running set only changes at
+steps, so the seconds between two steps should show the set left by the
+previous step, and only the step's own second gets the new set.
+
 Measured on the tiny trace, each start and finish showed up early by the
 gap since the previous step:
 
@@ -156,8 +186,9 @@ the last published set and uses it for the seconds before the current
 step. If several steps fall in one second, that second keeps the set from
 the first of them. Later seconds use the newest set.
 
-This changes what a serve client sees (not the schedule). It is the reason
-for the serve-mode change in this PR's otherwise tier-1 scope.
+A Digital Twin following the slices saw each job's start and end a little
+early. Runtimes were about right, just shifted. This changes what a serve
+client sees, not the schedule or the results pickle.
 
 ## Tests
 
