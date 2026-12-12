@@ -1110,6 +1110,16 @@ Noted while reading `_sched_main`, `_sched_reservations` and
   - the inspector's `step` command never worked (it needed a `_step_lock`
     nothing defines, and `_step` doesn't advance the clock); removed in
     #16, with a design for building it later in #16's note.
+  - R6b (#17's note, `dev/202612112159-pandas3-missing-values-and-time-units.md`):
+    under pandas 3 the supplementary-reservation fill tests a NaN
+    `ReservationArg` for truthiness and never uses the supplementary
+    reservation, so 63 baseline jobs run as ordinary jobs. Fixing it moves
+    31,436 of 39,582 starts (mean wait 5.140 → 5.065 h), so it is held for
+    its own tier-2 PR; slot to be decided;
+  - PL1b (#17's note): the renewable-energy loader assumed nanoseconds;
+    fixed in #17;
+  - R6c (#17's note): results pickles held NaN instead of `None` in text
+    columns under pandas 3; fixed in #17.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
