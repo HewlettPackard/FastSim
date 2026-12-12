@@ -1100,6 +1100,16 @@ Noted while reading `_sched_main`, `_sched_reservations` and
   - From the #15 review (2026-12-11): Q7 now has an issue, #46 (planned
     after #18); recording the dump time in the dump scripts was added to
     #22.
+  - SV2 (#16's note, `dev/202612111225-serve-mode-fixes.md`): a serve GET
+    beyond `last_acked_t + buffer_seconds` deadlocked; fixed in #16;
+  - SV3 (#16's note): slices between two steps carried the later step's
+    running set, so starts and finishes showed early by the step gap;
+    fixed in #16;
+  - I1b (#16's note): the pause handler's abort branch called `sys.exit`
+    without `import sys` in `controller.py`; fixed in #16 by the I1 move;
+  - the inspector's `step` command never worked (it needed a `_step_lock`
+    nothing defines, and `_step` doesn't advance the clock); removed in
+    #16, with a design for building it later in #16's note.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

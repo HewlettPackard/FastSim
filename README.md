@@ -273,7 +273,7 @@ Tip: Always provide `--output`. In offline mode FastSim saves the final job hist
 FastSim includes an interactive “pause-time” object browser that lets you inspect the live simulator state while it’s running.
 
 ### How to pause and resume
-- Press `Ctrl-C` once during a run to pause and drop into the inspector.
+- Press `Ctrl-C` once during an offline run to pause and drop into the inspector. (In serve mode, `Ctrl-C` stops the server instead; see below. A `Controller` used as a library installs no handler.)
 - Type `resume` (or `exit`, `quit`, `q`) to leave the inspector and continue the simulation.
 - Press `Ctrl-C` again (or interrupt the process normally) if you want to abort the run entirely.
 
@@ -321,9 +321,6 @@ Simulation helpers (domain-specific):
   Show recent wait-reason entries for the first `COUNT` queued jobs (optionally filter by partition name). This is useful for answering “why isn’t this job starting?”
 - `last_skip [partition]`  
   Print the most recent skip reason for each queued job (optionally filtered to a partition).
-- `step [N]`  
-  Execute `N` internal controller `_step()` iterations while staying in the inspector, then return.  
-  This is only available if the controller exposes a thread-safe `_step_lock` (see below).
 
 Exit:
 - `resume` / `exit` / `quit` / `q`  
@@ -376,21 +373,6 @@ These examples assume you’re at the root (`/`).
 
 ---
 
-### About `step` (manual stepping inside the inspector)
-
-The `step` command calls `Controller._step(...)` repeatedly while you stay paused. This is mainly useful in threaded modes (like the ZMQ server mode), where you want to advance the simulation a small number of ticks and immediately re-inspect state.
-
-Requirements:
-- The controller must expose a thread-safe lock named `_step_lock` (a `threading.Lock`), and the normal run loop should honor it.
-
-If `_step_lock` is missing, the inspector will print:
-- `Controller has no _step_lock; step unavailable.`
-
-If you don’t need manual stepping, you can ignore this feature entirely — the rest of the inspector works without it.
-
-
----
-
 ## Running FastSim (Strict Lockstep Server Mode)
 
 FastSim can act as a slice server for Digital Twin integration. In this mode it:
@@ -405,15 +387,20 @@ Run:
 
 - `--endpoint` can be `ipc:///...` or `tcp://0.0.0.0:5555`
 - `--buffer_seconds` controls how far ahead the simulator can run without client ACKs
+- `--output results.pkl` is optional in serve mode. With it, the run writes logs next to it (as offline mode does), checkpoints, and saves the job history when the simulation ends or is stopped. Without it, nothing is written.
+- When the client sends `END`, or on `Ctrl-C`, the simulation stops at its next step, saves (with `--output`), and the server exits.
+- If the simulation fails, the error is printed on the server, returned to the client (below), and the server exits with status 1 after `END`. Nothing is saved.
 
 ### ZMQ protocol (REQ/REP)
 
 Requests are JSON objects:
 
 - `{"op":"INIT"}` → `{"init_time":"<ISO8601>"}`
-- `{"op":"HEALTH"}` → `{"latest_t": int, "last_acked_t": int, "closed": bool}`
+- `{"op":"HEALTH"}` → `{"latest_t": int, "last_acked_t": int, "closed": bool, "error": str | null}`
 - `{"op":"GET", "t": <int>}` → `{"t": <int>, "running_ids": ["<jobid_str>", ...]}`
   After replying, the server ACKs t internally (strict lockstep).
+  `t` must be below `last_acked_t + buffer_seconds`, since the simulator waits for an ACK before running further.
+  Once the simulation has ended, a `t` past the last slice gets `{"error": "simulation finished; ..."}`, or `{"error": "simulation failed after t=...: <exception>"}` if it failed.
 - `{"op":"END"}` → `{"ok": true}`
 
 ---

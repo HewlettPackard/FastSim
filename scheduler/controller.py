@@ -40,8 +40,6 @@ import logging
 
 import bisect
 
-import signal
-
 from aux_funcs import print_and_log, mark_skip, job_history_to_df
 
 from rich.console import Console
@@ -78,22 +76,10 @@ class Controller:
         Initialize the controller.
         """
 
-        def _sigint_handler(signum, frame):
-            """
-            Pause the simulation to allow for object inspection via CLI.
-            """
-            if not self.paused:
-                print("\n[SIM] Pausing…  (Ctrl-C again to abort)\n")
-                self.pause()
-            else:
-                print("\n[SIM] Aborting immediately!\n")
-                sys.exit(1)
-
-        signal.signal(signal.SIGINT, _sigint_handler)
-
         self.run_logs = run_logs
         """
-        Logging utility.
+        Logging utility. None means no log files (library use, or serve mode
+        without --output).
         """
 
         self.print_log = run_logs.print_log if run_logs else logging.getLogger("fastsim.null")
@@ -776,8 +762,8 @@ class Controller:
             
             self.sreport_log.info(f"{self.time},{self.running_nodes},{len(self.down_nodes)},{len(self.planned_nodes)},{len(self.idle_nodes)}")
 
-            # Checkpoint every interval
-            if self.step_cnt % self.config.save_interval_steps == 0:
+            # Checkpoint every interval (only when there is a results path)
+            if self.results_filepath and self.step_cnt % self.config.save_interval_steps == 0:
                 print(f'Saving Job History at Step: {self.step_cnt}'.rjust(50, '.'))
                 job_history_to_df(self.job_history).to_pickle(self.results_filepath)
 
@@ -2358,6 +2344,9 @@ class Controller:
                 f"NodesHPE_RestrictLongJobs = [bold]{restrict:,}[/] (Idle = [bold]{restrict_idle:,}[/])"
             )
 
-        # Log output
-        with self.run_logs.print_log_fp.open("a") as f:
-            f.write(console.export_text(clear=True))
+        # Log output (no log file without run logs)
+        if self.run_logs:
+            with self.run_logs.print_log_fp.open("a") as f:
+                f.write(console.export_text(clear=True))
+        else:
+            console.export_text(clear=True)
