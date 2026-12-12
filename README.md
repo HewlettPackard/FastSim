@@ -87,7 +87,7 @@ FastSim aims to be “right enough” for aggregate scheduling research on a giv
 
 ## Installation
 
-FastSim is Python-based. It has been used primarily with Python 3.8+, and should work on newer 3.x versions as well.
+FastSim is Python-based and needs Python 3.11 or newer (pandas 3 requires it). `requirements.txt` bounds pandas and numpy to the major versions results are verified on, because results can differ between pandas majors.
 
 ### 1) Create and activate a virtual environment (recommended)
 
@@ -417,7 +417,7 @@ In offline mode, FastSim writes a pickle (Pandas DataFrame) containing the simul
 - `wait_history` (timestamps + reasons)
 - `node_timeline` (for jobs affected by down-node behavior)
 - `predicted_power`, `predicted_runtime`, `true_node_power`, etc. (if present)
-- `ignore_in_eval` (for jobs marked as not suitable for evaluation)
+- `ignore_in_eval` (`True` for jobs marked as not suitable for evaluation, otherwise `False`)
 
 Every value is a plain Python, NumPy, pandas or datetime value (or a list/tuple/dict of them), so a results pickle loads with pandas alone — no need for `scheduler/` on the path:
 
@@ -431,12 +431,12 @@ Representations of fields that are objects inside the simulator:
 | Column | Written as |
 |---|---|
 | `state` | `JobState` member name, e.g. `"COMPLETED"`, `"CANCELLED"` |
-| `dependency` | the dependency string as submitted, e.g. `"afterok:811795"`; missing (`NaN`) if the job had no recognized dependency |
+| `dependency` | the dependency string as submitted, e.g. `"afterok:811795"`; `None` if the job had no recognized dependency |
 | `assigned_nodes` | sorted list of node IDs |
 | `partition`, `qos`, `partition_qos` | names |
 | `wait_history`, `node_timeline` | lists of `(timestamp string, value)` tuples |
 
-Association objects are not serialized. Results written before this format (issue #8) embedded simulator objects and still need `scheduler/` importable to load.
+Text columns are stored as Python objects, with `None` for a missing value, whichever pandas version wrote the file. Association objects are not serialized. Results written before this format (issue #8) embedded simulator objects and still need `scheduler/` importable to load.
 
 ---
 

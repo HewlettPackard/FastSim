@@ -489,7 +489,10 @@ class Queue:
         """
         removed_res, removed_res_cnt = set(), 0
         for job in self.all_jobs:
-            if not job.reservation:
+            # Anything but a non-empty string means no reservation. NaN (a
+            # missing value under pandas 3) is truthy, so it must not reach
+            # the name check below (#17).
+            if not isinstance(job.reservation, str) or not job.reservation:
                 # ARCHER2 specific, short qos is automically has short resv
                 if job.qos.name == "short":
                     job.reservation = "shortqos"
@@ -1086,7 +1089,9 @@ class Job:
         # in batch script). Want to have these jobs in simulation but don't want to include them in
         # evaluation stage
         self.reason = reason
-        self.ignore_in_eval = (
+        # Always a bool: `or` would otherwise store the last operand (None or
+        # an option string), and the results column would mix types (#17).
+        self.ignore_in_eval = bool(
             reason in [
                 "AssocMaxCpuMinutesPerJobLimit", "ReqNodeNotAvail", "BeginTime", "JobHeldUser",
                 "DependencyNeverSatisfied", "JobArrayTaskLimit"

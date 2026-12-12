@@ -234,8 +234,10 @@ class MFPrioritySorter:
         df = pd.read_csv(re_fp)
         # Convert the "time" column to datetime objects
         df["time"] = pd.to_datetime(df["time"])
-        # Convert the datetime to integer seconds (Unix timestamp)
-        df["time"] = df["time"].astype(np.int64) // 10**9
+        # Convert the datetime to integer seconds (Unix timestamp). Convert
+        # the unit first: pandas 3 parses these strings to datetime64[us],
+        # not [ns], so the integer value depends on the unit (#17).
+        df["time"] = df["time"].dt.as_unit("s").astype(np.int64)
         df.sort_values("time", inplace=True)
         self.re_map = dict(zip(df["time"], df["re_availability"]))
         self.re_min_time = min(self.re_map.keys())

@@ -98,3 +98,65 @@ def test_unlimited_time_limit_uses_partition_max_time(tmp_path):
     assert dict(zip(df.JobID, df.Timelimit)) == {
         "1": timedelta(days=1), "2": timedelta(days=365), "3": timedelta(hours=2),
     }
+
+
+def test_option_value_treats_every_missing_marker_as_none():
+    # R6 (#17): NaN is truthy, so missing values must become None, not be
+    # tested for truthiness.
+    from data_reader import option_value
+    for missing in (None, float("nan"), pd.NA, pd.NaT, 3):
+        assert option_value(missing) is None
+    assert option_value("") == ""
+    assert option_value("maint") == "maint"
+
+
+def read_option_trace(tmp_path, supplementary=None):
+    # Array-task IDs keep the JobID column a string column: an all-integer
+    # one crashes the supplementary merge (DR6, #19).
+    jobs = tmp_path / "jobs.csv"
+    row = "|2024-01-02T00:00:00|2024-01-02T00:10:00|2024-01-02T01:00:00|COMPLETED|all|u|a|1|1|01:00:00|{}\n"
+    jobs.write_text(
+        "JobID|Submit|Start|End|State|Partition|User|Account|ReqNodes|AllocNodes|Timelimit|SubmitLine\n"
+        + "7_1" + row.format("sbatch --reservation=r1 job.sh")
+        + "7_2" + row.format("sbatch job.sh")
+        + "7_3" + row.format("sbatch --begin=now+1hour job.sh")
+        + "7_4" + row.format("sbatch -d afterany:1 job.sh")
+    )
+    if supplementary is not None:
+        resv = tmp_path / "resv.csv"
+        resv.write_text(supplementary)
+        supplementary = str(resv)
+    reader = make_reader(tmp_path, job_dump=jobs)
+    return reader.get_cleaned_job_df(
+        ["all"], 600, "2024-01-01T00:00:00", "2024-01-03T00:00:00", initialize=True,
+        supplementary_resv=supplementary,
+    ).set_index("JobID")
+
+
+def test_submit_line_options_are_a_string_or_none(tmp_path):
+    # R6 (#17): under pandas 3 a column of strings and None is stored with
+    # the string dtype, which turns None into NaN. NaN is truthy, so Job
+    # took every missing --reservation for an unknown reservation name.
+    df = read_option_trace(tmp_path)
+    expected = {
+        "ReservationArg": {"7_1": "r1", "7_2": None, "7_3": None, "7_4": None},
+        "BeginArg": {"7_1": None, "7_2": None, "7_3": "now+1hour", "7_4": None},
+        "DependencyArg": {"7_1": None, "7_2": None, "7_3": None, "7_4": "afterany:1"},
+        "NodelistArg": dict.fromkeys(["7_1", "7_2", "7_3", "7_4"]),
+        "ExcludeArg": dict.fromkeys(["7_1", "7_2", "7_3", "7_4"]),
+    }
+    for col, values in expected.items():
+        assert df[col].dtype == object, col
+        assert df[col].to_dict() == values, col
+
+
+@pytest.mark.xfail(
+    int(pd.__version__.split(".")[0]) >= 3, strict=True,
+    reason="R6b: the supplementary fill tests NaN for truthiness under pandas 3; "
+           "fixing it changes the schedule, so it is a separate tier-2 change",
+)
+def test_supplementary_reservation_fills_a_missing_one(tmp_path):
+    # The submit line wins (7_1); a job without one takes the supplementary
+    # reservation (7_2); jobs not in the file have none.
+    df = read_option_trace(tmp_path, "job_id|reservation\n7_1|other\n7_2|r2\n")
+    assert df.ReservationArg.to_dict() == {"7_1": "r1", "7_2": "r2", "7_3": None, "7_4": None}

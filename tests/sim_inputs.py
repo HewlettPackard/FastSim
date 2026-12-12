@@ -5,10 +5,10 @@ JOB_HEADER = "JobID|Submit|Start|End|State|Partition|User|Account|ReqNodes|Alloc
 SLURM_CONF = "NodeName=n[1-4]\nPartitionName=p Nodes=ALL\n"
 
 
-def write_inputs(tmp_path, jobs, slurm_conf=SLURM_CONF, qos_dump=None):
+def write_inputs(tmp_path, jobs, slurm_conf=SLURM_CONF, qos_dump=None, header=JOB_HEADER):
     """Write a job trace, slurm.conf and config under tmp_path; return the config path."""
     (tmp_path / "slurm.conf").write_text(slurm_conf)
-    (tmp_path / "jobs.csv").write_text("\n".join([JOB_HEADER, *jobs]) + "\n")
+    (tmp_path / "jobs.csv").write_text("\n".join([header, *jobs]) + "\n")
     yaml = (
         f'job_dump: "{tmp_path}/jobs.csv"\n'
         f'slurm_conf: "{tmp_path}/slurm.conf"\n'

@@ -14,6 +14,21 @@ def test_job_history_to_df_fails_instead_of_dropping_a_job():
         job_history_to_df([good, bad])
 
 
+def test_job_history_to_df_keeps_none_in_text_columns():
+    # #17: pandas 3 would store these columns with its string dtype, which
+    # turns None into NaN, so the same run gave different values under
+    # pandas 2 and 3.
+    jobs = [
+        SimpleNamespace(jid="1", name="a", dependency=None, ignore_in_eval=False),
+        SimpleNamespace(jid="2", name=None, dependency=SimpleNamespace(raw="afterany:1"), ignore_in_eval=True),
+    ]
+    df = job_history_to_df(jobs)
+    assert df.name.dtype == object and df.dependency.dtype == object
+    assert df.name.tolist() == ["a", None]
+    assert df.dependency.tolist() == [None, "afterany:1"]
+    assert df.ignore_in_eval.dtype == bool
+
+
 # --- SLURM time strings (DR8) ---
 
 from datetime import timedelta  # noqa: E402
