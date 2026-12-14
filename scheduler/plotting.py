@@ -25,7 +25,8 @@ Plot driver script
 
 It loads pickled DataFrames produced by the post-processing step:
   true_jobs_df.pkl, sim_jobs_df.pkl, compare_df.pkl
-and generates/saves all figures to ../figures/<timestamp>/.
+and saves all figures to figures/<name of the results directory>/ (change the
+root with --fig-root).
 """
 
 import re
@@ -560,7 +561,11 @@ SIM_COLOR = '#FFA245'
 date_format = mdates.DateFormatter('%b %d')
 
 # ---------- figure numbering + saving ----------
-def make_fig_dir(root: Path = Path("../figures")) -> Path:
+# Figure directories are relative to the current directory; run from the
+# repo root, this is the ignored figures/ there.
+DEFAULT_FIG_ROOT = Path("figures")
+
+def make_fig_dir(root: Path = DEFAULT_FIG_ROOT) -> Path:
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     out = root / ts
     out.mkdir(parents=True, exist_ok=True)
@@ -993,13 +998,20 @@ def load_pickled_results(results_dir: Path):
     return true_jobs_df, sim_jobs_df, compare_df
 
 # ---------- main ----------
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Generate plot suite from processed results.")
     parser.add_argument("--results-dir", required=True, help="Directory containing true_jobs_df.pkl, sim_jobs_df.pkl, compare_df.pkl")
     parser.add_argument("--sim-start",   required=True, help="ISO datetime (e.g. 2024-09-01T00:00:00)")
     parser.add_argument("--sim-end",     required=True, help="ISO datetime (e.g. 2024-09-15T00:00:00)")
-    parser.add_argument("--fig-root",    default="../figures", help="Root directory to store timestamped figures folder")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--fig-root", default=str(DEFAULT_FIG_ROOT),
+        help="Directory to put the figures directory in: figures go in <fig-root>/<name of --results-dir> "
+        f"(default: {DEFAULT_FIG_ROOT}, relative to the current directory)",
+    )
+    return parser.parse_args(argv)
+
+def main(argv=None):
+    args = parse_args(argv)
 
     results_dir = Path(args.results_dir)
     sim_start   = pd.to_datetime(args.sim_start)
@@ -1010,7 +1022,7 @@ def main():
     true_jobs_df, sim_jobs_df, compare_df = load_pickled_results(results_dir)
 
     # Output dir
-    fig_dir = Path("../figures") / results_dir.stem
+    fig_dir = fig_root / results_dir.name
     fig_dir.mkdir(parents=True, exist_ok=True)
     
     # Run plots
