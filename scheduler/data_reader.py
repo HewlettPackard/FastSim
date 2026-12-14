@@ -883,7 +883,7 @@ class SlurmDataReader:
                             how='left', on='JobID')
             
             # Fill in any missing reservations
-            # Known issue (#17 dev note, R6b): under pandas 3 a missing
+            # Known issue (R6b, #49): under pandas 3 a missing
             # ReservationArg is NaN, which is truthy, so the supplementary
             # reservation is never used. Fixing it changes the schedule, so
             # it lands separately as a tier-2 change.

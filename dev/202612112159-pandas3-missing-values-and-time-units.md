@@ -3,7 +3,7 @@
 - **Date:** 2026-12-11 21:59
 - **Status:** Done (tier 1); schedule columns identical to the baseline (see
   Verification). One more finding, R6b, changes the schedule and is held
-  back for its own tier-2 PR.
+  back for its own tier-2 PR (#49).
 - **Scope:** Findings R6, PL1 and Q11 (the `None` values) from
   `dev/202612101234-codebase-audit.md`, plus three found while fixing them:
   - **R6b:** the supplementary-reservation fill drops reservations under
@@ -196,8 +196,8 @@ plan for everything after, and 30 more `resub_*` rows appear. The `resub_*`
 rows are node-down evictions and splits; reservation nodes go down too. Like
 R8, DR1 and R1, it changes which jobs run in reservations, so by the
 tier-2 ordering logic it belongs with the reservation group (#19 DR6 touches
-the same merge; #40, #41) rather than early. Where it goes is a maintainer
-decision.
+the same merge; #40, #41) rather than early. Decided in review (2026-12-14):
+issue #49, placed in the tier-2 order just before #40; this PR closes #17.
 
 ## Judgment calls
 
@@ -281,10 +281,9 @@ Baseline config, branch commit 8d64249, compared with
 
 ## Follow-ups
 
-- **R6b**: tier-2, needs a slot in the order (proposed: with the
-  reservation group). Its fix is the comprehension tried here; remove the
-  `xfail` and the comment when it lands, and consider widening the pandas
-  pin then.
+- **R6b**: #49, tier 2, before #40 in the order. Its fix is the
+  comprehension tried here; remove the `xfail` and the comment when it
+  lands.
 - `inplace=` usage flagged by pandas 3.1's `Pandas4Warning`: for #23
   (hygiene) or whenever pandas 4 support is wanted.
 - DR6 (#19): an all-integer `JobID` column crashes the supplementary merge

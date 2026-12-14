@@ -152,7 +152,7 @@ def test_submit_line_options_are_a_string_or_none(tmp_path):
 
 @pytest.mark.xfail(
     int(pd.__version__.split(".")[0]) >= 3, strict=True,
-    reason="R6b: the supplementary fill tests NaN for truthiness under pandas 3; "
+    reason="R6b (#49): the supplementary fill tests NaN for truthiness under pandas 3; "
            "fixing it changes the schedule, so it is a separate tier-2 change",
 )
 def test_supplementary_reservation_fills_a_missing_one(tmp_path):
