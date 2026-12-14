@@ -315,9 +315,11 @@ def run(
     """Post-process a results pickle; return the directory the outputs went to.
 
     The outputs go in a new ``<results stem>_<timestamp>`` directory under
-    ``out_root`` (default: the repo's ``processed_results/``). ``sim_start`` identifies the jobs injected as the initial
-    state. ``sim_end`` is accepted but not used: the outputs are not limited
-    to the simulated window.
+    ``out_root`` (default: the repo's ``processed_results/``).
+
+    ``sim_start`` identifies the jobs injected as the initial state.
+    ``sim_end`` is accepted but not used: the outputs are not limited to the
+    simulated window.
     """
     # --- load
     jobs_df = pd.read_pickle(results_fp)
