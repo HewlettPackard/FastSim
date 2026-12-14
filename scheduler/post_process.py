@@ -301,7 +301,26 @@ def build_compare_df_first_attempt(jobs_df: pd.DataFrame) -> pd.DataFrame:
 # ----------------------------
 # Orchestrator
 # ----------------------------
-def run(sim_start: pd.Timestamp, sim_end: pd.Timestamp, results_fp: Path) -> Path:
+# By default outputs go in the repo's own processed_results/ (ignored by
+# git), wherever the script is run from.
+DEFAULT_OUT_ROOT = Path(__file__).resolve().parent.parent / "processed_results"
+
+
+def run(
+    sim_start: pd.Timestamp,
+    sim_end: pd.Timestamp,
+    results_fp: Path,
+    out_root: Path | None = None,
+) -> Path:
+    """Post-process a results pickle; return the directory the outputs went to.
+
+    The outputs go in a new ``<results stem>_<timestamp>`` directory under
+    ``out_root`` (default: the repo's ``processed_results/``).
+
+    ``sim_start`` identifies the jobs injected as the initial state.
+    ``sim_end`` is accepted but not used: the outputs are not limited to the
+    simulated window.
+    """
     # --- load
     jobs_df = pd.read_pickle(results_fp)
 
@@ -342,7 +361,7 @@ def run(sim_start: pd.Timestamp, sim_end: pd.Timestamp, results_fp: Path) -> Pat
 
     # --- Save to timestamped results dir
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = Path("../processed_results") / f"{results_fp.stem}_{ts}"
+    out_dir = Path(out_root or DEFAULT_OUT_ROOT) / f"{Path(results_fp).stem}_{ts}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     jobs_df.to_pickle(out_dir / "jobs_df_processed.pkl")
@@ -360,8 +379,16 @@ def run(sim_start: pd.Timestamp, sim_end: pd.Timestamp, results_fp: Path) -> Pat
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="Post-process simulation results")
     p.add_argument("--sim-start", required=True, help="ISO datetime, e.g. 2024-09-01T00:00:00")
-    p.add_argument("--sim-end", required=True, help="ISO datetime, e.g. 2024-09-15T00:00:00")
+    p.add_argument(
+        "--sim-end", required=True,
+        help="ISO datetime, e.g. 2024-09-15T00:00:00 (not used yet: outputs are not limited to the window)",
+    )
     p.add_argument("--results-fp", required=True, help="Path to results .pkl (input)")
+    p.add_argument(
+        "--out-root",
+        help="Directory to create the <results stem>_<timestamp> output directory in "
+        "(default: processed_results/ in the repo, wherever this is run from)",
+    )
     return p.parse_args(argv)
 
 
@@ -374,7 +401,7 @@ def main(argv=None) -> int:
     if not results_fp.exists():
         raise FileNotFoundError(f"Input results file not found: {results_fp}")
 
-    run(sim_start=sim_start, sim_end=sim_end, results_fp=results_fp)
+    run(sim_start=sim_start, sim_end=sim_end, results_fp=results_fp, out_root=args.out_root)
     return 0
 
 

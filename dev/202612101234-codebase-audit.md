@@ -1122,6 +1122,11 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     fixed in #17;
   - R6c (#17's note): results pickles held NaN instead of `None` in text
     columns under pandas 3; fixed in #17.
+  - PP4 (#13's note, `dev/202612141154-post-processing-output-paths.md`):
+    output paths fixed in #13. `sim_end` is kept and documented as unused;
+    the window filter stays with #26/#29 (decided 2026-12-14). Also fixed
+    in #13: the figure directory used the results directory's `stem`, so a
+    dotted name lost its tail.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

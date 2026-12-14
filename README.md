@@ -442,13 +442,15 @@ Text columns are stored as Python objects, with `None` for a missing value, whic
 
 ## Post-processing & Plotting (Optional)
 
-Some simulations (especially those modeling node-down behavior) can produce shrunk jobs or split execution timelines. Post-processing utilities exist in:
+Some simulations (especially those modeling node-down behavior) can produce shrunk jobs or split execution timelines. `scheduler/post_process.py` splits those into pieces and builds the dataframes the figures use; `scheduler/plotting.py` draws the figures. From the repo root:
 
-- `scheduler/post_process.py`
+    python scheduler/post_process.py --sim-start 2024-09-01T00:00:00 --sim-end 2024-09-15T00:00:00 --results-fp results.pkl
+    python scheduler/plotting.py --results-dir processed_results/results_<timestamp> --sim-start 2024-09-01T00:00:00 --sim-end 2024-09-15T00:00:00
 
-Plotting helpers are in:
-
-- `scheduler/plotting.py`
+- `post_process.py` writes `jobs_df_processed.pkl`, `true_jobs_df.pkl`, `sim_jobs_df.pkl` and `compare_df.pkl` to a new `<results stem>_<timestamp>/` in the repo's `processed_results/`. `--out-root DIR` puts that directory under `DIR` instead (`run(..., out_root=DIR)` from Python).
+- `plotting.py` writes the figures to `<name of --results-dir>/` in the repo's `figures/`. `--fig-root DIR` puts them under `DIR` instead.
+- The defaults are the repo's own `processed_results/` and `figures/` (both ignored by git), whichever directory you run the tools from. A relative `--out-root` or `--fig-root` is taken from the current directory, like any command-line path.
+- Use the run's own `sim_start`: post-processing finds the jobs injected as the initial state by their submit time relative to it. `--sim-end` is accepted but not used yet: the post-processed dataframes are not limited to the simulated window. `plotting.py` uses both as the time-axis range.
 
 ---
 
