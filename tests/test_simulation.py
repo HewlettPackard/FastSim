@@ -1,19 +1,7 @@
 """End-to-end runs of the simulator on tiny synthetic inputs."""
 from datetime import timedelta
 
-from aux_funcs import job_history_to_df
-from controller import Controller
-from logging_setup import setup_run_logs
-from sim_inputs import JOB_HEADER, SLURM_CONF, job, write_inputs
-
-
-def run_sim(tmp_path, slurm_conf, jobs, qos_dump=None, header=JOB_HEADER):
-    """Run the simulator on synthetic inputs; return the results DataFrame."""
-    config = write_inputs(tmp_path, jobs, slurm_conf=slurm_conf, qos_dump=qos_dump, header=header)
-    output = tmp_path / "results.pkl"
-    controller = Controller(config, str(output), run_logs=setup_run_logs(output))
-    controller.run_sim()
-    return job_history_to_df(controller.job_history).set_index("jid")
+from sim_inputs import JOB_HEADER, SLURM_CONF, job, run_sim
 
 
 def test_partition_without_qos_enforces_the_jobs_qos_limits(tmp_path):

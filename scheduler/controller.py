@@ -663,8 +663,9 @@ class Controller:
         next_fairtree_time = self.time + self.config.PriorityCalcPeriod
 
         # While there are any jobs left to be queued, any jobs in the queue, or any running jobs,
-        # continue the simulation. This can lead to an infinite loop if there are dependency or
-        # reservation issues that prevent jobs from running.
+        # continue the simulation. Jobs still waiting elsewhere (on a dependency, a reservation
+        # or a QOS submit hold) don't keep it going; they are reported when it ends.
+        stopped_early = False
         while self.queue.all_jobs or self.queue.queue or self.running_jobs:
             # Skip forward to the next relevant time
             self.time = min(
@@ -748,6 +749,7 @@ class Controller:
 
             # If we have exceeded the step limit...
             if max_steps and self.step_cnt > max_steps:
+                stopped_early = True
                 break
 
             self.planned_nodes = set(node for node in self.planned_nodes if node.free)
@@ -773,13 +775,31 @@ class Controller:
                 self.resume()
 
 
-        # We're done!
+        # We're done! Report jobs that never started (none when stopped early
+        # by the step limit, since everything left then is expected).
+        if not stopped_early:
+            self._report_leftover_jobs()
+
         elapsed = time.time() - sim_start
         print(
             "Sim complete in {} hr {} mins".format(
                 int(elapsed // (60 * 60)), int((elapsed % (60 * 60)) // 60)
             )
         )
+
+    def _report_leftover_jobs(self):
+        """
+        Warn about jobs still waiting when the run ends. They never started,
+        so they have no row in the results (#18, Q2; recording them is #29).
+        """
+        leftovers = self.queue.leftover_jobs()
+        if not leftovers:
+            return
+        print_and_log(self.print_log,
+                      f"\nWARNING: {sum(leftovers.values())} jobs never started and are "
+                      "not in the results:")
+        for (where, reason), count in sorted(leftovers.items()):
+            print_and_log(self.print_log, f"WARNING:   {count:6d}  {where}: {reason}")
 
     def _step(self, run_main_and_resv_scheduler, sched_depth, bf, fairtree):
         """

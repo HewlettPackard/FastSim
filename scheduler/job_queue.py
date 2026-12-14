@@ -22,8 +22,9 @@
 
 from enum import Enum
 import datetime; from datetime import timedelta
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
+import re
 
 import pandas as pd
 
@@ -41,6 +42,10 @@ class Queue:
     __init__
     next_newjob
     step
+    _enqueue
+    _sort_changed_queues
+    pending_lists
+    leftover_jobs
     _check_dependencies
     _check_qos_holds
     _check_cancel_jobs
@@ -214,6 +219,14 @@ class Queue:
         # A list of jobs that need to be cancelled
         self.jobs_to_cancel = []
 
+        # Jobs dropped at submit because their association may not run or
+        # submit jobs (zero quota). They never enter any queue (#18, Q2).
+        self.rejected = []
+
+        # The queues (None for the main queue, else the reservation name)
+        # that received a job during the current step (#18, Q5).
+        self._added_to = set()
+
     def next_newjob(self):
         """
         Return the submit time of the job with the earliest submit time.
@@ -241,6 +254,7 @@ class Queue:
         }
         pre_step_queue_len = len(self.queue)
         pre_step_jobs_to_cancel_len = len(self.jobs_to_cancel)
+        self._added_to = set()
 
         # Check dependencies to see if there are any changes. Release any jobs
         # for which their dependency has been satisfied, and add them to their
@@ -255,10 +269,11 @@ class Queue:
         # time we checked.
         if self.time < self.next_newjob():
             self._check_cancel_jobs()
-            # If the length of the queue has changed, then we cancelled a job
-            # and need to sort the priority list
-            if len(self.queue) != pre_step_queue_len:
-                self.priority_sorter.sort(self.queue, self.time)
+            # Sort any queue that changed: a job was released into it above,
+            # or one was cancelled. A release and a cancellation in the same
+            # step leave the length unchanged, so additions are tracked too
+            # (#18, Q5).
+            self._sort_changed_queues(pre_step_queue_len, pre_step_res_queue_len)
             return
 
         try:
@@ -284,13 +299,12 @@ class Queue:
                         self.assoc_limits[new_job.assoc].assoc_submit_quota == 0
                     )
                 ):
-                    print_and_log(logger, 
-                                  [ResourceLimit.ASSOC_SUBMIT,
-                                   ResourceLimit.ASSOC_JOBS,
-                                   new_job.qos.controlled_by_assoc,
-                                   self.assoc_limits[new_job.assoc].assoc_job_quota,
-                                   self.assoc_limits[new_job.assoc].assoc_submit_quota],
-                                   sep=' | ')
+                    print_and_log(logger,
+                                  f"Job {new_job.jid} rejected at submit: its association "
+                                  f"has a zero job or submit quota")
+                    # Jobs that depend on it treat it as gone, as SLURM
+                    # does for a job it has no record of (#18, Q2).
+                    self.rejected.append(new_job.reject())
                     continue
                 
                 # If MaxSubmit is reached hold the job until the earliest time it can be submitted
@@ -313,28 +327,19 @@ class Queue:
                 # If this job has a dependency
                 if new_job.dependency:
                     # and this dependency condition has not been met
-                    if not new_job.dependency.can_release(self.queue, running_jobs):
+                    if not new_job.dependency.can_release(self.pending_lists(), running_jobs):
                         # add this job to the list of jobs waiting on a dependency
                         # and put this job into a dependency hold (JobState.DEPENDENCY)
                         mark_skip(new_job, self.time, "DEPENDENCY")
                         self.waiting_dependency.append(new_job.dependency_hold())
                         continue
 
-                # If there is a reservation associated with this job (not including empty string reservation)
-                if new_job.reservation:
-                    # Add this job to the appropriate reservation
-                    self.reservations[new_job.reservation].append(new_job.priority(self.time))
-                    continue
-
-                # If none of the above have been met, add his job to the regular queue
-                self.queue.append(new_job.priority(self.time))
+                # Add this job to its reservation's queue (if it has one) or
+                # to the main queue
+                self._enqueue(new_job)
 
         except IndexError: # No more new jobs
             pass
-
-        # If the length of the queue has changed, sort it.
-        if len(self.queue) != pre_step_queue_len:
-            self.priority_sorter.sort(self.queue, self.time)
 
         # If the length of jobs_to_cancel has changed, sort it
         if len(self.jobs_to_cancel) != pre_step_jobs_to_cancel_len:
@@ -343,15 +348,80 @@ class Queue:
                 reverse=True
             )
 
-
-        # If any reservation queues have changed, sort them
-        for res, res_queue in self.reservations.items():
-            if len(res_queue) != pre_step_res_queue_len.get(res, 0):
-                self.priority_sorter.sort(res_queue, self.time)
+        # Sort the main queue and any reservation queues that changed
+        self._sort_changed_queues(pre_step_queue_len, pre_step_res_queue_len)
 
         # Check if any of the new jobs_to_cancel should be cancelled now
         # and, if so, cancel them
         self._check_cancel_jobs()
+
+    def _enqueue(self, job):
+        """
+        Add a job that is free to run to its reservation's queue, if it has
+        one, or else to the main queue, and note which queue received it.
+
+        Arguments:
+        - job: the job to add
+        """
+        if job.reservation:
+            self.reservations[job.reservation].append(job.priority(self.time))
+            self._added_to.add(job.reservation)
+        else:
+            self.queue.append(job.priority(self.time))
+            self._added_to.add(None)
+
+    def _sort_changed_queues(self, pre_step_queue_len, pre_step_res_queue_len):
+        """
+        Sort the main queue and each reservation queue if a job was added to
+        it this step or its length changed (a job was cancelled).
+
+        Arguments:
+        - pre_step_queue_len: the main queue's length at the start of the step
+        - pre_step_res_queue_len: each reservation queue's length at the start of the step
+        """
+        if None in self._added_to or len(self.queue) != pre_step_queue_len:
+            self.priority_sorter.sort(self.queue, self.time)
+
+        for res, res_queue in self.reservations.items():
+            if res in self._added_to or len(res_queue) != pre_step_res_queue_len.get(res, 0):
+                self.priority_sorter.sort(res_queue, self.time)
+
+    def pending_lists(self):
+        """
+        The lists of jobs that have been submitted but have not started: the
+        main queue, the reservation queues and the jobs waiting on a
+        dependency. Jobs under a QOS submit hold are not included: they
+        model submissions SLURM refused, so SLURM has no record of them yet.
+        """
+        return [self.queue, *self.reservations.values(), self.waiting_dependency]
+
+    def leftover_jobs(self):
+        """
+        Count the jobs that are still waiting, by where they wait and why.
+        Called when the run ends: none of these jobs ever started, so none
+        of them appear in the results (#18, Q2).
+
+        Returns: a Counter keyed by (where, reason)
+        """
+        leftovers = Counter()
+        for job in self.queue:
+            leftovers[("main queue", job.last_skip or "never considered")] += 1
+        for res in sorted(self.reservations):
+            for job in self.reservations[res]:
+                leftovers[("reservation queue", job.last_skip or "never considered")] += 1
+        for job in self.waiting_dependency:
+            dependency = job.dependency
+            if dependency.singleton and dependency.conditions_met:
+                reason = "singleton: an earlier job with the same name and user never finished"
+            else:
+                reason = "dependency never satisfied"
+            leftovers[("waiting on a dependency", reason)] += 1
+        for qos in sorted(self.qos_submit_held, key=lambda q: q.name):
+            if self.qos_submit_held[qos]:
+                leftovers[("QOS submit hold", f"QOS {qos.name}")] += len(self.qos_submit_held[qos])
+        if self.rejected:
+            leftovers[("rejected at submit", "zero association quota")] += len(self.rejected)
+        return leftovers
 
     def _check_dependencies(self, running_jobs):
         """
@@ -363,21 +433,16 @@ class Queue:
         - running_jobs: a list of the jobs that are running on nodes
         """
         released = []
+        pending = self.pending_lists()
         # self.waiting_dependency is a list of jobs waiting on dependencies
         for i_job, job in enumerate(self.waiting_dependency):
             # can_release checks if the dependency conditions have been met
-            if not job.dependency.can_release(self.queue, running_jobs):
+            if not job.dependency.can_release(pending, running_jobs):
                 continue
 
-            released_job = self.waiting_dependency[i_job]
-            # Add this job to an associated reservation, if relevant
-            if released_job.reservation:
-                self.reservations[released_job.reservation].append(
-                    released_job.priority(self.time)
-                )
-            else:
-                # Add this job to the queue, with the launch time set to the current time
-                self.queue.append(released_job.priority(self.time))
+            # Add this job to its reservation's queue or the main queue, with
+            # the launch time set to the current time
+            self._enqueue(job)
             released.append(i_job)
 
         # Remove released jobs from waiting_dependency list
@@ -397,22 +462,19 @@ class Queue:
             if not self.qos_submit_held[qos]:
                 continue
 
-            # Pretending that the user resubmits in order of original submission as soon as allowed
-            released, users_waiting, i_job = [], set(), len(self.qos_submit_held[qos])
-            # For each submit-held job in list sorted in descending order of when they were added to the list
-            for job in reversed(self.qos_submit_held[qos]):
-                i_job -= 1
-                
+            # Pretending that the user resubmits in order of original submission as soon as allowed.
+            # Held jobs are appended in submit order, so the list is walked from the front:
+            # the oldest held job is resubmitted first (#18, Q1).
+            released, users_waiting = [], set()
+            for i_job, job in enumerate(self.qos_submit_held[qos]):
                 if job.user in users_waiting:
                     continue
 
                 # If this user were to resubmit this job with this qos, would it be held?
                 if job.partition_qos.hold_job_submit(job):
-                    # If so, add this user to the waiting list/
-                    # TODO: Need to revisit this - what if the user submits a job with a different QOS
-                    # before they submit this one? Since we are traversing the list backwards (LIFO)
-                    # then it's possible that there are jobs for which the user would not be waiting,
-                    # assuming they try to submit their jobs in the original order.
+                    # If so, this user waits, and so do their later held jobs in this QOS.
+                    # TODO: held jobs are released QOS by QOS (in name order), so a user's
+                    # jobs held in two QOSes are not resubmitted in their overall submit order.
                     users_waiting.add(job.user)
                     mark_skip(job, self.time, "QOS-SUBMIT-HOLD")
                     # NOTE Don't want mess up any dependency chains
@@ -429,16 +491,13 @@ class Queue:
                 # the dependency, then we won't add this job to any queue. But it is released
                 # from the QOS submit hold.
                 if job.dependency:
-                    if not job.dependency.can_release(self.queue, running_jobs):
+                    if not job.dependency.can_release(self.pending_lists(), running_jobs):
                         self.waiting_dependency.append(job.dependency_hold())
                         continue
 
-                if job.reservation:
-                    self.reservations[job.reservation].append(job.priority(self.time))
-                else:
-                    self.queue.append(job.priority(self.time))
+                self._enqueue(job)
 
-            for i_job in released:
+            for i_job in reversed(released):
                 self.qos_submit_held[qos].pop(i_job)
 
     def _check_cancel_jobs(self):
@@ -529,35 +588,42 @@ class Queue:
                     ignored_dep_cnt += 1
                 continue
 
-            # job.dependency.conditions is a tuple (dep_type, job_ids)
-            # It gets converted later to (dep_type, jobs)
-            job_ids = job.dependency.conditions[1]
+            # job.dependency.conditions is a list of (dep_type, job_ids) pairs.
+            # The job IDs get converted to Jobs later.
+            for dep_type, job_ids in job.dependency.conditions:
+                # Filter out Job IDs of jobs not found in the job trace
+                unmatched = job_ids.difference(all_job_ids)
+                job_ids.difference_update(unmatched)
 
-            # Filter out Job IDs of jobs not found in the job trace
-            intersection = job_ids.intersection(all_job_ids)
-            job.dependency.conditions = (job.dependency.conditions[0], intersection)
+                # Job arrays need to be expanded into individual JobIDs
+                for unmatched_job_id in sorted(unmatched):
+                    prefix = unmatched_job_id + '_'
+                    array_ids = {id for id in all_job_ids if id.startswith(prefix)}
 
-            # Job arrays need to be expanded into individual JobIDs
-            for unmatched_job_id in job_ids.difference(intersection):
-                prefix = unmatched_job_id + '_'
-                array_ids = {id for id in all_job_ids if id.startswith(prefix)}
+                    if array_ids:
+                        if job.dependency.delimiter == "?":
+                            # A dependency on an array job waits for all of its
+                            # tasks. In an OR list that is one alternative among
+                            # others, which the flat set of job IDs can't express.
+                            raise NotImplementedError(
+                                f"Job {job.jid}: OR ('?') dependency on job array "
+                                f"{unmatched_job_id} is not supported"
+                            )
+                        job_ids.update(array_ids)
+                    elif job.dependency.delimiter == "?":
+                        # SLURM lifts a dependency on a job it has no record
+                        # of, and in an OR list one satisfied part is enough
+                        # (#18). In an AND list the job is just dropped.
+                        job.dependency.conditions_met = True
 
-                if array_ids:
-                    if job.dependency.delimiter == "?":
-                        # A dependency on an array job waits for all of its
-                        # tasks. In an OR list that is one alternative among
-                        # others, which the flat set of job IDs can't express.
-                        raise NotImplementedError(
-                            f"Job {job.jid}: OR ('?') dependency on job array "
-                            f"{unmatched_job_id} is not supported"
-                        )
-                    job.dependency.conditions[1].update(array_ids)
-
-            # Remove dependencies that are already met that aren't singletons
-            # This means, even though there was a dependency, no Job IDs survived the filtering 
-            # process above and in the Dependency class where this dependency was initialized.
-            job.dependency.conditions_met = len(job.dependency.conditions) == 0
-            if job.dependency.conditions_met and not job.dependency.singleton:
+            # Remove dependencies that are already met that aren't singletons.
+            # NOTE (Q16, #18): this was meant to drop dependencies whose job IDs
+            # were all filtered out above, but it only matches a dependency with
+            # no conditions at all, which parsing never produces, so nothing is
+            # removed. Such dependencies are kept and released when the job is
+            # submitted. Fixing it changes the dependency and ignore_in_eval
+            # output columns; see the #18 dev note.
+            if not job.dependency.conditions and not job.dependency.singleton:
                 removed_dep_cnt += 1
                 job.dependency = None
                 if job.reason == "Dependency":
@@ -767,7 +833,8 @@ class QOS:
     def hold_job(self, job):
         """
         Holds the job if no remaining quota on tracked limits
-        at either the QOS or the user/association level.
+        at either the QOS or the user/association level. A job-count
+        quota below zero holds too (#18, Q3).
 
         Arguments:
         - job: the new job
@@ -780,7 +847,7 @@ class QOS:
         """
         if (
             ResourceLimit.GRP_JOBS in self.tracked_limits and
-            not self.job_quota_remaining
+            self.job_quota_remaining <= 0
         ):
             return True
         if (
@@ -798,7 +865,7 @@ class QOS:
         """
         if (
             ResourceLimit.USR_JOBS in self.tracked_limits and
-            not self.usr_job_quota_remaining[job.user]
+            self.usr_job_quota_remaining[job.user] <= 0
         ):
             return True
         if (
@@ -808,7 +875,7 @@ class QOS:
             return True
         if (
             ResourceLimit.ASSOC_JOBS in self.tracked_limits and
-            not self.assoc_job_quota_remaining[job.assoc]
+            self.assoc_job_quota_remaining[job.assoc] <= 0
         ):
             return True
 
@@ -819,7 +886,8 @@ class QOS:
     def hold_job_submit(self, job):
         """
         Holds the job submission if no remaining quota on tracked limits
-        at either the QOS or the user/association level.
+        at either the QOS or the user/association level. A quota below
+        zero holds too (#18, Q3).
 
         Arguments:
         - job: the submitted job
@@ -832,7 +900,7 @@ class QOS:
         """
         if (
             ResourceLimit.GRP_SUBMIT in self.tracked_limits and
-            not self.submit_quota_remaining
+            self.submit_quota_remaining <= 0
         ):
             return True
 
@@ -845,12 +913,12 @@ class QOS:
         """
         if (
             ResourceLimit.USR_SUBMIT in self.tracked_limits and
-            not self.usr_submit_quota_remaining[job.user]
+            self.usr_submit_quota_remaining[job.user] <= 0
         ):
             return True
         if (
             ResourceLimit.ASSOC_SUBMIT in self.tracked_limits and
-            not self.assoc_submit_quota_remaining[job.assoc]
+            self.assoc_submit_quota_remaining[job.assoc] <= 0
         ):
             return True
 
@@ -943,7 +1011,7 @@ class AssocLimit:
         if (
             ResourceLimit.ASSOC_JOBS in self.tracked_limits and
             ResourceLimit.ASSOC_JOBS in limits
-            and not self.assoc_job_quota_remaining
+            and self.assoc_job_quota_remaining <= 0
         ):
             return True
 
@@ -959,7 +1027,7 @@ class AssocLimit:
         if (
             ResourceLimit.ASSOC_SUBMIT in self.tracked_limits and
             ResourceLimit.ASSOC_SUBMIT in limits
-            and not self.assoc_submit_quota_remaining
+            and self.assoc_submit_quota_remaining <= 0
         ):
             return True
 
@@ -976,6 +1044,8 @@ class Job:
     __eq__
     init_dependency
     submit_job
+    submit_order
+    reject
     cancel_job
     start_job
     assign_node
@@ -1066,6 +1136,9 @@ class Job:
             """
             Create a Dependency object for this job, if relevant.
             """
+            # A singleton dependency compares this job's submit order with
+            # other jobs' (#18, Q9).
+            self.dependency.job = self
 
         self.reservation = reservation_arg
         """
@@ -1185,7 +1258,7 @@ class Job:
         if self.dependency:
             self.dependency.convert_jids_to_jobs(jid_to_job)
 
-            for job in self.dependency.conditions[1]:
+            for job in self.dependency.target_jobs():
                 job.is_dependency_target = True
 
     def submit_job(self, time=None):
@@ -1205,6 +1278,30 @@ class Job:
         # then cancelled_t = end time - submit time
         if self.cancelled_t is not None:
             self.cancel = self.submit + self.cancelled_t
+        return self
+
+    def submit_order(self):
+        """
+        This job's place in submit order, which SLURM's job IDs follow: its
+        submit time, then its job ID. Jobs queued at the sim start keep
+        their real submit time in submit_priority; a job released from a
+        QOS submit hold counts from its release (its resubmission).
+        """
+        submit = self.submit_priority if _is_set(self.submit_priority) else self.submit
+        head, _, task = str(self.jid).partition("_")
+        try:
+            jid_order = (0, int(head), int(task) if task else -1, "")
+        except ValueError:
+            jid_order = (1, 0, 0, str(self.jid))
+        return (submit, jid_order)
+
+    def reject(self):
+        """
+        Reject this job at submit: it never enters any queue.
+
+        Returns: this job
+        """
+        self.state = JobState.REJECTED
         return self
 
     def cancel_job(self):
@@ -1309,6 +1406,11 @@ class Job:
         return self
 
 
+def _is_set(value):
+    """True unless value is None or a missing value (NaN, NaT)."""
+    return value is not None and not pd.isnull(value)
+
+
 class Dependency:
     """
     Handle job dependencies.
@@ -1316,20 +1418,32 @@ class Dependency:
     Methods:
     __init__
     convert_jids_to_jobs
+    target_jobs
     can_release
+    _singleton_free
 
-    There is an assumption baked into this implementation that there is only
-    one type of dependency per job. I did not find evidence that a job could,
-    for instance, have something like: --dependency=afterok:811795,after:811796.
-    If this is possible (regardless of the proper syntax) then we need to change
-    this implementation.
+    A dependency is a list of conditions joined by ',' (all must be
+    satisfied) or '?' (any one is enough), plus optionally 'singleton'. As in
+    SLURM, one '?' anywhere makes the whole list an OR list, and each job ID
+    of a condition (afterok:1:2) counts on its own (#18, Q13).
+
+    Release rules follow SLURM 24.05 (src/slurmctld/job_scheduler.c,
+    test_job_dependency and _test_job_dependency_common):
+    - after: the job has started (it is no longer pending);
+    - afterany: the job has terminated, cancelled included;
+    - afterok and afternotok are treated as afterany, since the trace only
+      says that dependent jobs ran (a fidelity divergence, Q10);
+    - a job SLURM has no record of lifts the dependency: jobs missing from
+      the trace and jobs rejected at submit count as satisfied (#18, Q2);
+    - singleton: no other job with the same user and name is running, and
+      none submitted earlier is still pending (#18, Q9).
     """
     def __init__(self, dependency_args, user, name):
         """
         Initialize the dependency.
 
         Arguments:
-        - dependency_args: the type of dependency
+        - dependency_args: the dependency option as submitted
         - user: the user associated with the job associated with this dependency
         - name: the job name
 
@@ -1342,10 +1456,14 @@ class Dependency:
         self.job_user_name = (user, name)
         self.delimiter = "?" if "?" in dependency_args else ","
 
-        # Create a dictionary of condition-jobs pairs (condition_string: {set of job IDs})
-        self.conditions = None
+        # The job this dependency belongs to; set by Job (used by singleton)
+        self.job = None
+
+        # A list of (dep_type, {job IDs}) pairs, one per condition, in the
+        # order submitted. The job IDs become Job objects in convert_jids_to_jobs.
+        self.conditions = []
         self.singleton = False
-        for condition in dependency_args.split(self.delimiter):
+        for condition in re.split(r"[,?]", dependency_args):
             if condition == "singleton":
                 self.singleton = True
                 continue
@@ -1358,24 +1476,17 @@ class Dependency:
 
             # Jobs in trace all ran so can assume these conditions are met and treat all the same
             if dep_type == "afterok" or dep_type == "afternotok" or dep_type == "afterany":
-                self.conditions = ("afterany", jobs)
+                self.conditions.append(("afterany", jobs))
                 continue
             elif dep_type == "after":
-                self.conditions = ("after", jobs)
+                self.conditions.append(("after", jobs))
                 continue
 
             raise NotImplementedError("Unrecognised dep_type {}".format(dep_type))
 
-        # This condition is relevant to job submissions, since the 'after' dependency
-        # waits until the job is submitted.
-        self.submitted_relevant = self.conditions[0] == "after"
-
-        # This condition is relevant to job completion, since the 'afterany' dependency
-        # waits until the job is finished.
-        self.finished_relevant = self.conditions[0] == "afterany"
-
-        # The conditions are already met only if there are no conditions
-        self.conditions_met = not self.conditions or len(self.conditions[1]) == 0
+        # Whether the job conditions (not singleton) are satisfied: all of
+        # them for ',', any one for '?'. Once True it stays True.
+        self.conditions_met = False
 
     def convert_jids_to_jobs(self, jid_to_job):
         """
@@ -1384,52 +1495,78 @@ class Dependency:
         Arguments:
         - jid_to_job: a dictionary of Job objects indexed by Job IDs
         """
-        self.conditions = (self.conditions[0], {jid_to_job[jid] for jid in self.conditions[1]})
+        self.conditions = [
+            (dep_type, {jid_to_job[jid] for jid in jids}) for dep_type, jids in self.conditions
+        ]
 
-    def can_release(self, queued_jobs, running_jobs):
+    def target_jobs(self):
+        """
+        All the jobs this dependency waits on, in any condition.
+        """
+        return set().union(*(jobs for _, jobs in self.conditions))
+
+    def can_release(self, pending, running_jobs):
         """
         This function returns True if the dependency hold can be released, False otherwise.
         Also changes self.conditions_met to True when conditions are met.
 
         Arguments:
-        - queued_jobs: a list of jobs on the queue
+        - pending: lists of the jobs that are submitted but have not started
+                   (see Queue.pending_lists)
         - running_jobs: a list of all jobs that are running on nodes
         """
-
-        # Check if the conditions have been met and respond accordingly
         if not self.conditions_met:
             if self.delimiter == "?": # OR delimiter, so any condition being met is sufficient
-                # We need to check all the jobs.
-                for job in self.conditions[1]:
-                    if job.state != JobState.COMPLETED and (self.conditions[0] == "afterany" or job.state != JobState.RUNNING):
-                        continue
-                    self.conditions_met = True
+                self.conditions_met = any(
+                    _satisfies(dep_type, job) for dep_type, jobs in self.conditions for job in jobs
+                )
             else:
-                for job in list(self.conditions[1]): # Make a new list object since we remove items from the set
-                    # NOTE: If the delimiter is not "?", then all jobs in the condition need to be completed
-                    # before the conditions are met. In this case, there is no reason to continue the 
-                    # loop once we see there is a job that's not completed.
-                    if job.state != JobState.COMPLETED and (self.conditions[0] == "afterany" or job.state != JobState.RUNNING):
-                        break
-                    self.conditions[1].remove(job)    
-                self.conditions_met = len(self.conditions[1]) == 0
-        
-        if self.conditions_met:
-            if not self.singleton:
-                return True
-            else:
-                # If there are no running or queued jobs with this user & job name, then any with this
-                # user & job name must have terminated
-                # NOTE: It is inefficient to keep making launched_jobs in the case of multiple Singletons,
-                # but Singletons are rare in data.
-                # Singleton: This job can begin execution after any previously launched jobs sharing the same 
-                #            job name and user have terminated.
-                launched_jobs = running_jobs + queued_jobs
-                if self.job_user_name in { (job.user, job.name) for job in launched_jobs }:
+                # All jobs in all conditions need to be satisfied. Satisfied jobs are
+                # removed, so later checks only look at the rest.
+                for dep_type, jobs in self.conditions:
+                    jobs.difference_update([job for job in jobs if _satisfies(dep_type, job)])
+                self.conditions_met = all(not jobs for _, jobs in self.conditions)
+
+        if self.delimiter == "?":
+            # Any one satisfied part is enough, singleton included.
+            return self.conditions_met or (self.singleton and self._singleton_free(pending, running_jobs))
+
+        if not self.conditions_met:
+            return False
+        return not self.singleton or self._singleton_free(pending, running_jobs)
+
+    def _singleton_free(self, pending, running_jobs):
+        """
+        True if no job with this user and name is running and none submitted
+        before this one is pending: SLURM's _find_singleton_job, where an
+        earlier job ID means submitted earlier. Jobs under a QOS submit hold
+        are not pending in SLURM's sense (see Queue.pending_lists).
+
+        Arguments:
+        - pending: lists of the jobs that are submitted but have not started
+        - running_jobs: a list of all jobs that are running on nodes
+        """
+        if any((job.user, job.name) == self.job_user_name for job in running_jobs):
+            return False
+        own_order = self.job.submit_order() if self.job is not None else None
+        for jobs in pending:
+            for job in jobs:
+                if (
+                    (job.user, job.name) == self.job_user_name and
+                    job is not self.job and
+                    (own_order is None or job.submit_order() < own_order)
+                ):
                     return False
-                return True
-        
-        return False
+        return True
+
+
+def _satisfies(dep_type, job):
+    """
+    Whether job satisfies a dependency condition of dep_type (see Dependency).
+    """
+    if job.state in (JobState.COMPLETED, JobState.CANCELLED, JobState.REJECTED):
+        return True
+    return dep_type == "after" and job.state == JobState.RUNNING
 
 
 class JobState(Enum):
@@ -1441,6 +1578,7 @@ class JobState(Enum):
     DEPENDENCY = 6
     QOS_RESOURCES = 7
     CANCELLED = 8
+    REJECTED = 9  # dropped at submit; never in any queue (#18, Q2)
 
 
 class ResourceLimit(Enum):
