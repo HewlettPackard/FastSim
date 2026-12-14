@@ -204,14 +204,17 @@ decision.
 - **R6b held back.** The rules require it. The alternative, landing it here
   as a "restore pandas 2 behaviour" fix, would make the baseline jump by
   31k starts inside a PR described as schedule-identical.
-- **Pin pandas 3.x and numpy 2.x, not a range across majors.** Until R6b
-  lands, master's schedule differs between pandas 2 and 3, so only one major
-  can match the baseline, and the baseline is pandas 3. Once R6b is in, the
-  fixed code gives identical results under both (checked above), and the
-  range could widen to `pandas>=2.3,<4` if pandas 2 support is wanted. Only
-  pandas and numpy are bounded, per the issue; the other packages are
-  unchanged. pandas 3 needs Python 3.11 or newer, so README's "Python 3.8+"
-  now says 3.11.
+- **Pin pandas 3.x, numpy 2.5.x and Python 3.12+ (decided in review,
+  2026-12-14).** The first version bounded numpy to 2.x and stated Python
+  3.11+ (pandas 3's minimum); on review the maintainer asked for pandas 3,
+  numpy 2.5.x and Python 3.12 or newer. `requirements.txt` now has
+  `pandas>=3,<4` and `numpy>=2.5,<2.6`. numpy 2.5 declares
+  `Requires-Python >=3.12`, so pip refuses an older Python; the README
+  states 3.12. A pandas 3.x pin also follows from R6b: until it lands,
+  master's schedule differs between pandas 2 and 3, and the baseline is
+  pandas 3. Once R6b is in, both pandas majors give identical results
+  (checked above), so a wider range would be possible if pandas 2 support
+  were ever wanted. The other packages stay unbounded, per the issue.
 - **R6c fixed here.** Strictly it is an output-representation change, but
   it is the same pandas 3 cause, the issue asks that the pickle not differ
   between versions, and the schedule is untouched.
@@ -263,6 +266,13 @@ Baseline config, branch commit 8d64249, compared with
 
   The column dtypes of text columns change from `str` to `object`, and
   `ignore_in_eval` from `object` to `bool`.
+- **pandas 3.1.2 (what a fresh install of the new requirements resolves
+  to, with numpy 2.5.5) against the pandas 3.0.3 run above:** identical,
+  all rows and columns. The suite passes there too. pandas 3.1 warns
+  (`Pandas4Warning`) that `inplace=` on `drop`, `sort_values` and
+  `reset_index` will be removed in pandas 4; that existing usage
+  (`data_reader.py`, `plotting.py`, `priority_sorters.py`) is harmless under
+  the `<4` pin and is left for #23.
 - **pandas 2 against master under pandas 2:** same 39,650 rows; only
   `ignore_in_eval` differs (38,932 `None` → `False`).
 - The end-of-run summary is computed over `not ignore_in_eval` jobs, so
@@ -275,6 +285,8 @@ Baseline config, branch commit 8d64249, compared with
   reservation group). Its fix is the comprehension tried here; remove the
   `xfail` and the comment when it lands, and consider widening the pandas
   pin then.
+- `inplace=` usage flagged by pandas 3.1's `Pandas4Warning`: for #23
+  (hygiene) or whenever pandas 4 support is wanted.
 - DR6 (#19): an all-integer `JobID` column crashes the supplementary merge
   with "merge on int64 and str columns". It was met while writing the reader
   test, and is already recorded under DR6 as a type mismatch; the crash

@@ -87,7 +87,7 @@ FastSim aims to be “right enough” for aggregate scheduling research on a giv
 
 ## Installation
 
-FastSim is Python-based and needs Python 3.11 or newer (pandas 3 requires it). `requirements.txt` bounds pandas and numpy to the major versions results are verified on, because results can differ between pandas majors.
+FastSim is Python-based and needs Python 3.12 or newer. `requirements.txt` requires pandas 3.x and numpy 2.5.x, the versions results are verified on, because results can differ between pandas versions; numpy 2.5 itself needs Python 3.12, so pip refuses an older Python.
 
 ### 1) Create and activate a virtual environment (recommended)
 

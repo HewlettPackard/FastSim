@@ -1,6 +1,7 @@
-# pandas and numpy are bounded to the majors the results are verified on:
+# pandas and numpy are bounded to the versions results are verified on:
 # results can differ between pandas majors (see dev/202612112159-pandas3-missing-values-and-time-units.md).
-numpy>=2,<3
+# numpy 2.5 needs Python 3.12 or newer, so pip refuses an older Python.
+numpy>=2.5,<2.6
 pandas>=3,<4
 PyYAML
 rich
