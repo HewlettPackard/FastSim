@@ -39,6 +39,21 @@ from aux_funcs import (
 from slurm_conf import read_slurm_conf, options as slurm_conf_options
 
 
+SUBMIT_OPTION_COLUMNS = ["DependencyArg", "ReservationArg", "BeginArg", "NodelistArg", "ExcludeArg"]
+
+
+def option_value(value):
+    """
+    A submit-line option's value: the string, or None when it is missing.
+
+    Missing can arrive as None, NaN or pd.NA depending on the pandas version:
+    pandas 3 stores a column of strings and None with its string dtype, which
+    turns None into NaN. NaN is truthy, so callers must not test truthiness on
+    the raw value (issue #17).
+    """
+    return value if isinstance(value, str) else None
+
+
 class SlurmDataReader:
     """
     Read data from the csv files in the slurm_dump directory.
@@ -868,14 +883,23 @@ class SlurmDataReader:
                             how='left', on='JobID')
             
             # Fill in any missing reservations
+            # Known issue (R6b, #49): under pandas 3 a missing
+            # ReservationArg is NaN, which is truthy, so the supplementary
+            # reservation is never used. Fixing it changes the schedule, so
+            # it lands separately as a tier-2 change.
             df_jobs["ReservationArg"] = df_jobs[["ReservationArg", "reservation"]].apply(lambda row: 
                                                                                         row.ReservationArg if row.ReservationArg else
                                                                                             row.reservation if row.reservation else None, axis=1)
             df_jobs.drop(columns='reservation', inplace=True)
-        
-        # Handle cases where df_jobs JobID was not found in df_reservations (set to None instead of NaN)
-        # This is important for the way reservation arguments are handled later.
-        df_jobs['ReservationArg'] = df_jobs['ReservationArg'].where(pd.notna(df_jobs['ReservationArg']), None)
+
+        # Store the option columns as Python objects: the option's string, or
+        # None when it is absent. Without dtype=object, pandas 3 infers its
+        # string dtype and stores None as NaN, which is truthy, so Job would
+        # read every missing --reservation as a reservation name (issue #17).
+        for col in SUBMIT_OPTION_COLUMNS:
+            df_jobs[col] = pd.Series(
+                [option_value(v) for v in df_jobs[col]], index=df_jobs.index, dtype=object
+            )
         
         # If no nodes were allocated, the job was cancelled before it started
         # Set this column equal to the length of time between submission and cancellation

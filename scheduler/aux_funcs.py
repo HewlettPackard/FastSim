@@ -107,7 +107,14 @@ def job_history_to_df(job_history):
                     "value in job_history_to_df so results stay loadable without scheduler/."
                 )
 
-    return pd.DataFrame(jobs)
+    df = pd.DataFrame(jobs)
+    # pandas 3 stores a column of strings with its string dtype, which turns
+    # None into NaN. Keep such columns as Python objects, so a results file
+    # holds the same values whichever pandas major wrote it (#17).
+    for col in df.columns:
+        if df[col].dtype != object and pd.api.types.is_string_dtype(df[col].dtype):
+            df[col] = pd.Series([job.get(col) for job in jobs], index=df.index, dtype=object)
+    return df
 
 def print_and_log(logger, message, sep: str | None = None, *, also_print: bool = True):
     """

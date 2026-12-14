@@ -945,6 +945,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 | #37 | Make the same-rack wait configurable | MS1 (decided), PT1, MS2, wait clock (4.5, DR11) | `max_switch_wait: 0` measured (3a.1) | — | decided: default `all`; revisit after #38 |
 | #38 | Honour per-job `--switches` | MS1 follow-up, 4.5 dragonfly rule | — (feature) | #37 | — |
 | #39 | Jobs cancelled while pending never enter the sim | DR1, DR12, early cancellation | not measured (35% of window submissions) | #18 (Q2) | decided: never-run jobs queue until their cancel time, never start (B) |
+| #49 | Supplementary reservations are dropped under pandas 3 (found in #17) | R6b | measured (#17): 31,436 of 39,582 starts move; mean wait 5.140 → 5.065 h | — | — |
 | #40 | Reservations active at sim end are dropped | R1 + Option A (decided), `initialize` start filter | partial (3a.3: mean 5.14 → 5.81 h, machine-wide reservation excluded) | #19, new dumps | — |
 | #41 | Reservation jobs ignore their partition and fall back to general nodes while the reservation is active | R2, RS1 | not measured | #40 | decided: hold race not modelled |
 | #42 | DRAIN is modelled as a hard failure | FD1, FD1′, ND3 | not measured | #30 | decided: DRAIN lets jobs finish; DOWN keeps the swap model |
@@ -968,6 +969,7 @@ first. Divergences come after, once their decisions are made.
    - #34 (B1, B5, B6)
    - #29 (R8)
    - #39 (DR1)
+   - #49 (R6b, added 2026-12-14)
    - #40 (R1)
    - #41 (R2)
 2. Divergences:
@@ -1110,6 +1112,16 @@ Noted while reading `_sched_main`, `_sched_reservations` and
   - the inspector's `step` command never worked (it needed a `_step_lock`
     nothing defines, and `_step` doesn't advance the clock); removed in
     #16, with a design for building it later in #16's note.
+  - R6b (#17's note, `dev/202612112159-pandas3-missing-values-and-time-units.md`):
+    under pandas 3 the supplementary-reservation fill tests a NaN
+    `ReservationArg` for truthiness and never uses the supplementary
+    reservation, so 63 baseline jobs run as ordinary jobs. Fixing it moves
+    31,436 of 39,582 starts (mean wait 5.140 → 5.065 h), so it is held for
+    its own tier-2 PR: issue #49, placed before #40 (2026-12-14);
+  - PL1b (#17's note): the renewable-energy loader assumed nanoseconds;
+    fixed in #17;
+  - R6c (#17's note): results pickles held NaN instead of `None` in text
+    columns under pandas 3; fixed in #17.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

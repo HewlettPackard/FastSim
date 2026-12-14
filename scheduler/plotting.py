@@ -42,6 +42,11 @@ import matplotlib.dates as mdates
 import seaborn as sns
 
 
+def _hours_to_datetime(hours):
+    """Hours since the epoch (compute_wait_event_df's `time`) back to datetimes."""
+    return pd.to_datetime(hours * 3600, unit="s")
+
+
 def compute_wait_event_df(df, by=None):
     """
     Compute average wait over time using your original algorithm.
@@ -51,9 +56,11 @@ def compute_wait_event_df(df, by=None):
     """
 
     def _to_hours_since_epoch(series):
-        # Ensure datetime64[ns] then convert to hours since epoch
+        # Whole seconds since the epoch, in hours. Convert to seconds first:
+        # results written under pandas 3 hold datetime64[us], not [ns], so
+        # the integer value depends on the unit (#17).
         s = pd.to_datetime(series, errors='coerce')
-        return s.astype('int64') // 10**9 / 3600  # ns -> s -> hours
+        return s.dt.as_unit('s').astype('int64') / 3600
 
     def _one_group(group_df):
         # Duplicate rows by 'nodes'
@@ -152,7 +159,7 @@ def _ymax_in_range(event_df, sim_start, sim_end):
     """Return max(avg_wait) within [sim_start, sim_end] or None if no points."""
     if event_df is None or event_df.empty or "time" not in event_df or "avg_wait" not in event_df:
         return None
-    t = pd.to_datetime(event_df["time"] * 3600 * 1e9)  # hours → ns → datetime
+    t = _hours_to_datetime(event_df["time"])
     s0 = pd.to_datetime(sim_start)
     s1 = pd.to_datetime(sim_end)
     m = (t >= s0) & (t <= s1)
@@ -165,8 +172,8 @@ def _ymax_in_range(event_df, sim_start, sim_end):
 
 def plot_wait_time_over_time(true_event_df, sim_event_df, sim_start, sim_end, title=None, savepath=None):
     # Convert X to datetime for plotting
-    true_t = pd.to_datetime(true_event_df.time * 3600 * 1e9) if not true_event_df.empty else pd.Series([], dtype='datetime64[ns]')
-    sim_t  = pd.to_datetime(sim_event_df.time  * 3600 * 1e9) if not sim_event_df.empty  else pd.Series([], dtype='datetime64[ns]')
+    true_t = _hours_to_datetime(true_event_df.time) if not true_event_df.empty else pd.Series([], dtype='datetime64[ns]')
+    sim_t  = _hours_to_datetime(sim_event_df.time)  if not sim_event_df.empty  else pd.Series([], dtype='datetime64[ns]')
 
     plt.figure(figsize=(12, 5), dpi=300)
 
