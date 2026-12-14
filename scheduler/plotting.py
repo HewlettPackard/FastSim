@@ -25,8 +25,8 @@ Plot driver script
 
 It loads pickled DataFrames produced by the post-processing step:
   true_jobs_df.pkl, sim_jobs_df.pkl, compare_df.pkl
-and saves all figures to figures/<name of the results directory>/ (change the
-root with --fig-root).
+and saves all figures to <repo>/figures/<name of the results directory>/ (change
+the root with --fig-root).
 """
 
 import re
@@ -561,13 +561,13 @@ SIM_COLOR = '#FFA245'
 date_format = mdates.DateFormatter('%b %d')
 
 # ---------- figure numbering + saving ----------
-# Figure directories are relative to the current directory; run from the
-# repo root, this is the ignored figures/ there.
-DEFAULT_FIG_ROOT = Path("figures")
+# By default figures go in the repo's own figures/ (ignored by git), wherever
+# the script is run from.
+DEFAULT_FIG_ROOT = Path(__file__).resolve().parent.parent / "figures"
 
-def make_fig_dir(root: Path = DEFAULT_FIG_ROOT) -> Path:
+def make_fig_dir(root: Path | None = None) -> Path:
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out = root / ts
+    out = Path(root or DEFAULT_FIG_ROOT) / ts
     out.mkdir(parents=True, exist_ok=True)
     return out
 
@@ -1004,9 +1004,9 @@ def parse_args(argv=None):
     parser.add_argument("--sim-start",   required=True, help="ISO datetime (e.g. 2024-09-01T00:00:00)")
     parser.add_argument("--sim-end",     required=True, help="ISO datetime (e.g. 2024-09-15T00:00:00)")
     parser.add_argument(
-        "--fig-root", default=str(DEFAULT_FIG_ROOT),
+        "--fig-root",
         help="Directory to put the figures directory in: figures go in <fig-root>/<name of --results-dir> "
-        f"(default: {DEFAULT_FIG_ROOT}, relative to the current directory)",
+        "(default: figures/ in the repo, wherever this is run from)",
     )
     return parser.parse_args(argv)
 
@@ -1016,7 +1016,7 @@ def main(argv=None):
     results_dir = Path(args.results_dir)
     sim_start   = pd.to_datetime(args.sim_start)
     sim_end     = pd.to_datetime(args.sim_end)
-    fig_root    = Path(args.fig_root)
+    fig_root    = Path(args.fig_root or DEFAULT_FIG_ROOT)
 
     # Load inputs
     true_jobs_df, sim_jobs_df, compare_df = load_pickled_results(results_dir)

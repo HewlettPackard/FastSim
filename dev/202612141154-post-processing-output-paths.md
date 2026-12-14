@@ -36,15 +36,16 @@ dataframes to the simulated window.
 ## Changes
 
 - **`post_process.py`:**
-  - `DEFAULT_OUT_ROOT = Path("processed_results")`.
-  - `run()` gains `out_root=DEFAULT_OUT_ROOT`; the output directory is
-    `out_root / "<results stem>_<timestamp>"`.
-  - The CLI gains `--out-root` (default `processed_results`).
+  - `DEFAULT_OUT_ROOT` is the repo's `processed_results/`, built from the
+    script's own location (`Path(__file__).resolve().parent.parent`).
+  - `run()` gains `out_root=None` (meaning `DEFAULT_OUT_ROOT`); the output
+    directory is `out_root / "<results stem>_<timestamp>"`.
+  - The CLI gains `--out-root` (default: the repo's `processed_results/`).
   - `run()` gains a docstring. It and the `--sim-end` help say that
     `sim_end` is accepted but not used.
 - **`plotting.py`:**
-  - `DEFAULT_FIG_ROOT = Path("figures")`, used by `make_fig_dir` and as the
-    `--fig-root` default.
+  - `DEFAULT_FIG_ROOT` is the repo's `figures/`, built the same way, and is
+    the default for both `make_fig_dir` and `--fig-root`.
   - `main()` uses `--fig-root`: figures go in
     `<fig-root>/<name of --results-dir>/`.
   - The argument parser moved into `parse_args(argv)`, and `main(argv=None)`
@@ -56,12 +57,18 @@ dataframes to the simulated window.
 
 ## Judgment calls
 
-- **Relative to the current directory, not anchored to the source tree.**
-  The issue proposed repo-root paths "relative to the repo-root CWD". The
-  alternative, building the path from `Path(__file__)`, would always write
-  into the source checkout, even when someone runs the tools from another
-  working directory on purpose. Relative paths match how configs name their
-  inputs, and from the repo root they are exactly the ignored directories.
+- **Defaults are fixed in the repo, not relative to the current directory**
+  (Kevin's review, 2026-12-14). The first version of this PR followed the
+  issue's wording ("relative to the repo-root CWD") and used
+  `processed_results` and `figures` relative to wherever the tools were
+  run. Kevin's review: "it makes sense for results to always be stored in
+  the same place, not dependent on current directory." The defaults are now
+  built from the script's own location, so they are always the repo's
+  ignored `processed_results/` and `figures/`. An explicit `--out-root` or
+  `--fig-root` is still an ordinary command-line path: a relative one is
+  taken from the current directory. The default is resolved when `run()`,
+  `main()` or `make_fig_dir()` is called (`None` means the default), which
+  also lets tests point it at a temporary directory instead of the repo.
 - **PP4: `sim_end` kept and documented, not dropped.** Decided with Kevin on
   2026-12-14. Adding a window filter changes the post-processed metrics,
   so it belongs to the metrics issues (#26, and #29 for window-truncated
@@ -81,27 +88,36 @@ dataframes to the simulated window.
 
 ## Verification
 
-- **Tests:** `tests/test_output_paths.py`, 6 tests. All 6 fail on master's
-  code (the post-processing default lands in the parent directory, `run()`
-  has no `out_root`, the CLIs lack the options) and pass on the branch.
-  - `post_process.run` with defaults writes the four pickles to
-    `processed_results/<stem>_<timestamp>/` under the current directory, and
-    nothing to its parent.
-  - `run(..., out_root=...)` and the CLI's `--out-root` write there, and
-    nothing to the default location.
-  - `plotting.main` with defaults uses `figures/<results dir name>/`; with
-    `--fig-root` it uses that root, and keeps a dotted directory name whole.
-    Loading and drawing are stubbed, so these tests check only the path.
-  - `make_fig_dir()` creates `figures/<timestamp>/` under the current
-    directory.
+- **Tests:** `tests/test_output_paths.py`, 7 tests. All 7 fail on master's
+  code (no default-root constants, `run()` has no `out_root`, the CLIs lack
+  the options) and pass on the branch. No test writes into the repo: tests
+  that use a default point it at a temporary directory first.
+  - The default roots are the repo's `processed_results/` and `figures/`,
+    and `.gitignore` lists both.
+  - `post_process.run` with defaults, run from another directory, writes
+    the four pickles to `<default root>/<stem>_<timestamp>/` and nothing to
+    the current directory or its parent.
+  - `run(..., out_root=...)` and the CLI's `--out-root` write there (a
+    relative `--out-root` from the current directory), and nothing to the
+    default location.
+  - `plotting.main` with defaults, run from another directory, uses
+    `<default root>/<results dir name>/`; with `--fig-root` it uses that
+    root, and keeps a dotted directory name whole. Loading and drawing are
+    stubbed, so these tests check only the path.
+  - `make_fig_dir()` creates `<default root>/<timestamp>/`.
   - The post-processing tests run the simulator on two tiny jobs to get a
     real results pickle.
-- **Full suite:** 88 passed, 1 xfailed (the strict #49 xfail).
+- **Full suite:** 89 passed, 1 xfailed (the strict #49 xfail).
 - **End to end on the baseline:** `post_process.py` on
   `results/baseline_d37ab71.pkl` (3-day window) with `--out-root` in a
   scratch directory, then `plotting.py` on its output with `--fig-root` in
   a scratch directory: both finished, 47 figures were written, and nothing
   was created in the repo, its parent, or the default locations.
+- **Defaults on the baseline:** both tools run again without the options,
+  from a scratch directory outside the repo: the outputs went to the repo's
+  `processed_results/` and `figures/` (47 figures; `git status` clean, both
+  ignored), and nothing to the current directory or the repo's parent. The
+  outputs were then deleted.
 - **Simulator unchanged:** no simulator module imports `post_process` or
   `plotting`, and the
   baseline run on the branch (Kestrel config, 2024-09-01 to 09-04) is
