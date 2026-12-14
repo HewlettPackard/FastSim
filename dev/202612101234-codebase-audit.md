@@ -1127,6 +1127,14 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     the window filter stays with #26/#29 (decided 2026-12-14). Also fixed
     in #13: the figure directory used the results directory's `stem`, so a
     dotted name lost its tail.
+  - #18's note (`dev/202612141250-job-queue-holds-and-dependencies.md`):
+    Q1, Q2, Q3, Q5, Q9 and Q13 fixed. New: Q14 (a singleton-only
+    dependency crashed at load) and Q15 (an OR dependency on a job missing
+    from the trace waited for its other parts) fixed there; Q16 (the
+    "remove met dependencies" branch never fires; fixing it changes 2
+    baseline rows' `dependency` and `ignore_in_eval`) recorded for a
+    decision. The unused `submitted_relevant`/`finished_relevant` (part of
+    Q11, #23) were removed with the restructure.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
