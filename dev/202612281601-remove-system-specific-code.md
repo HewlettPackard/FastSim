@@ -100,7 +100,7 @@ Matching SLURM means keeping the slurm.conf index per node and sorting by
 `(weight, index)`, with the expansion order fixed at the same time. That
 changes which nodes jobs get, so it is a tier-2 fidelity divergence, not
 part of this PR. Recorded as NO1 (read: hostlist.c and slurm.conf(5); not
-measured).
+measured). Issue #57 (tier 2), opened in the #21 review (2026-12-28).
 
 ## Impromptu reservations
 

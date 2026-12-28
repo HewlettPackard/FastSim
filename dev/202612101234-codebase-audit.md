@@ -1160,7 +1160,7 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     HPE/LUMI modes and the 39 ARCHER2/LUMI configs are removed. New: NO1
     (nodes of equal weight are chosen in name order; SLURM uses slurm.conf
     order, and expands hostlists with three or more groups in a different
-    order); recorded, not changed.
+    order); not changed here, issue #57 (tier 2, opened in the #21 review).
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
