@@ -6,8 +6,8 @@
 - **Scope:** Issue #18: audit findings Q1, Q2, Q3, Q5 and Q9
   (`dev/202612101234-codebase-audit.md`), plus Q13 from #15
   (`dev/202612102258-input-config-fixes.md`). New findings Q14 and Q15 were
-  fixed here because the Q9 and Q13 fixes need them. Q16 is recorded and
-  left for a decision.
+  fixed here because the Q9 and Q13 fixes need them. Q16 was moved to #23
+  (agreed in review). Q17 came up in review and is recorded here, not fixed.
 
 ## Summary
 
@@ -21,7 +21,8 @@
 | Q13 | Each condition of a dependency overwrote the one before, so only the last was kept. | All conditions are kept. `,` and `?` lists are parsed as SLURM parses them. |
 | Q14 (new) | A dependency with no job condition (`--dependency=singleton`) crashed at load (`self.conditions[0]` on `None`). | Fixed by the Q13 restructure. |
 | Q15 (new) | An OR dependency on a job missing from the trace ignored that job, so it waited for the other parts. | The missing job counts as satisfied, so the OR list is satisfied. |
-| Q16 (new, not fixed) | `_clean_dependencies` never removes a dependency whose job IDs were all filtered out. | Recorded; fixing it changes two output columns. See "Q16" below. |
+| Q16 (new, not fixed) | `_clean_dependencies` never removes a dependency whose job IDs were all filtered out. | Moved to #23; fixing it changes two output columns. See "Q16" below. |
+| Q17 (new, not fixed) | Jobs from the trace are dropped at submit when the association dump has a zero MaxJobs or MaxSubmit, though the trace shows they were accepted. | Recorded for a decision; see "Q17" below. |
 
 ## SLURM's dependency rules (checked against the source)
 
@@ -112,6 +113,9 @@ and `waiting_dependency`. Singleton is the only user.
 
 **Rejected jobs (Q2).** A job dropped at submit for a zero association
 quota is now given `JobState.REJECTED` and kept in `Queue.rejected`.
+Whether such jobs should be dropped at all is Q17 (below). Either way, a
+dependency on a job that never enters the sim can't be waited on, so
+lifting it is right.
 Before, it was only logged, as a line of enum names. The log line now
 names the job. These jobs are still not in the results. Recording them is
 #29, like other never-run jobs.
@@ -181,6 +185,46 @@ test would set those 2 jobs' `dependency` column to `None` and their
 schedule. The PR keeps the current behaviour, rewrites the test in the
 new representation (`not conditions and not singleton`, still never
 true), and explains this in a comment. The decision is on the review page.
+
+## Q17: zero association limits drop jobs that ran
+
+Raised in review (2026-12-28): are we rejecting jobs that SLURM did not
+reject, and should they be resubmitted, as a user would?
+
+The drop path in `Queue.step` predates the audit; its comment says it was
+"relevant for LUMI". It drops a job when its user association has
+`MaxJobs = 0` or `MaxSubmit = 0` in the association dump, and no QOS
+limit of the same kind applies.
+
+- **Yes, it drops real work.** The job is in the trace, so SLURM accepted
+  it, and usually ran it. The dump is a snapshot taken later. A zero
+  there means the limit was set after the job ran, for example when an
+  allocation ran out. Dropping these jobs removes work the machine did,
+  which breaks the same-work rule.
+- **Resubmitting wouldn't help.** The sim's limits are constant, so a
+  retry would be refused every time. Submit holds (MaxSubmit reached)
+  already model resubmission, because there the quota frees up as jobs
+  end. A zero quota never frees up.
+- **SLURM only refuses the submission for one of the two.**
+  `src/slurmctld/acct_policy.c` (24.05) handles them differently.
+  `_acct_policy_validate` refuses the submission when
+  `used_submit_jobs + 1 > max_submit_jobs` ("for validation we don't need
+  to look at assoc_ptr->max_jobs"). `MaxJobs` is checked only when the job
+  could start (`acct_policy_job_runnable_pre_select`), which holds it as
+  pending with reason `AssocMaxJobsLimit`. So with `MaxJobs = 0`, SLURM
+  would accept the job and hold it forever; it would not refuse it.
+  Simply holding the job in the sim would keep the main queue non-empty
+  and the run would never end, which may be why the drop path exists.
+- **Not reachable on Kestrel.** Kestrel's association dump has no
+  `MaxJobs` or `MaxSubmit` column, so no association limits are set and
+  the drop never happens. The baseline run rejected nothing.
+
+A likely fix, which needs its own issue and a measured run on a dump that
+has these limits: treat a zero association limit from the dump as "no
+limit" for jobs in the trace, since the trace shows they were accepted.
+Log how many associations this applies to. Under that rule `Queue.rejected`
+would stay empty for trace jobs, and the #18 handling remains as a
+safeguard.
 
 ## Not changed
 
