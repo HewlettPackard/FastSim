@@ -180,24 +180,55 @@ slurm.conf doesn't set it). So the time-of-day zones take effect in
 
 Not changed here: FastSim still recomputes the **built-in** factors (age,
 fairshare, ...) at sort time, and sorts only when a queue changes (Q6).
-SLURM recomputes all factors once per `PriorityCalcPeriod`. That is a core
-fidelity change with its own measurement. It extends Q6, which is a
-deferred divergence with no issue yet; whether to open one is raised with
-the maintainer. The README's limitations now list it.
+SLURM recomputes all factors once per `PriorityCalcPeriod`. It extends Q6,
+a deferred divergence with no issue yet. The README's limitations now list
+it.
+
+**How large the gap is.** The maintainer asked in review why priority isn't
+simply recomputed only when needed. In effect, that is what SLURM's cadence
+is: the decay pass is when its inputs are brought up to date (usage decay,
+fairshare, age, site factor), and between passes the scheduler uses the
+stored values. FastSim already does the same for fairshare: the factor is
+set only in the periodic `fairshare_calc`, and a job's end updates usage,
+not the factor. Size, partition and QOS never change. So between passes the
+only built-in factor that differs from SLURM is **age**, which FastSim
+evaluates at sort time. At this site (`PriorityWeightAge` 30,589,200,
+`PriorityMaxAge` 14 days), 5 minutes of age is worth about 7,600 points,
+against about 765M for all weights (1.5B with the power term). So only near
+ties can flip.
+
+The faithful version would also be cheaper: compute each job's priority at
+submit and at each pass, store it, and sort by the stored key. Today every
+factor is recomputed for every job at every sort. A comment in
+`priority_sorters.py` puts the size factor alone at 11% of run time.
+
+Since the order changes slightly, that's not a tier-1 speed-up (#24). It
+would be a small tier-2 PR measured against the baseline. Whether to open
+an issue is the maintainer's call.
 
 ## Weight scale and the site's slurm.conf
 
-`max_points` for the power baseline is 30,000,000, on the scale of the
-site's `PriorityWeightAge` (about 31M). Kestrel's five weights add up to
-about 765M points (fairshare 398M, job size 222M, QOS 76M, partition 38M,
-age 31M).
+Kestrel's five weights add up to about 765M points: fairshare 398M, job
+size 222M, QOS 76M, partition 38M, age 31M. The site's slurm.conf sets
+`PriorityWeightPower=764730000`, exactly that sum, with
+`PriorityWeightPower=0` commented out beneath it. It never took effect
+(C3).
 
-The site's slurm.conf also sets `PriorityWeightPower=764730000`, exactly
-that sum, with `PriorityWeightPower=0` commented out beneath it. So the
-research setup seems to have meant a power weight equal to all other
-weights together. It never took effect (C3). This is raised with the
-maintainer: `max_points` is one number in the power baseline config, and
-changing it means re-running that baseline.
+**First try:** `max_points` 30,000,000, on the scale of `PriorityWeightAge`.
+
+**Decision in review:** the point of the high weight is that the power term
+dominates, so the other factors mostly settle close calls. Whether that is
+ideal is a research question, and `max_points` is the option to evaluate
+it with. The default should be on the high end. So `kestrel_conf.yaml` and
+the power baseline use **764,730,000**, the site's own value, and the
+default config's example says to set it on the scale of the
+`PriorityWeight*` sum.
+
+**SLURM's ceiling:** SLURM caps a job's priority at `0xffffffff` (about
+4.29B; P2). Here the five weights plus `max_points` come to about 1.53B,
+well under it.
+
+Both scales were run (see Verification).
 
 ## Configs
 
@@ -238,27 +269,30 @@ changing it means re-running that baseline.
    `results/baseline_d37ab71.pkl`. Result: `IDENTICAL`, 39,620 rows × 37
    columns.
 2. **Power baseline,** `configs/kestrel_power_baseline_conf.yaml`, same
-   window, `max_points` 30M:
-   - **All original jobs present:** 39,589 rows. All 39,582 original jobs
-     are there; only the node-failure resubmission rows differ
-     (`resub_*`: 38 in the baseline, 7 here).
-   - **38 columns:** the baseline's 37 plus `site_factor`. Its range is
-     0.82M to 28.96M points, median 14.6M.
-   - **Most starts move:** 36,625 of the 39,583 shared jobs start at a
-     different time. For the original jobs, the mean wait goes from 5.140
-     to 4.754 h and p95 from 34.54 to 34.13 h.
-   - **High-power share of starts** (predicted > 500 W per node):
+   window. Both scales were run. For the original jobs:
 
-     | Start time | Baseline | Power plug-in |
-     |---|---|---|
-     | Before 05:00 | 31.3% | 37.7% |
-     | 05:00–15:00 | 45.6% | 46.8% |
-     | From 15:00 | 39.5% | 37.1% |
+   | | Baseline | `max_points` 30M | **764.73M (kept)** |
+   |---|---|---|---|
+   | Rows (`resub_*` rows) | 39,620 (38) | 39,589 (7) | 39,724 (142) |
+   | Shared jobs whose start moved | — | 36,625 | 37,255 |
+   | Mean wait (h) | 5.140 | 4.754 | 4.935 |
+   | p95 wait (h) | 34.54 | 34.13 | 36.16 |
+   | High-power share of starts before 05:00 | 31.3% | 37.7% | 36.6% |
+   | High-power share of starts, 05:00–15:00 | 45.6% | 46.8% | 52.2% |
+   | High-power share of starts from 15:00 | 39.5% | 37.1% | 32.9% |
 
-     That is the rule's intended direction.
-   - **Deterministic:** a second run is identical to the first. It is
-     kept as `results/baseline_power_<sha>.pkl`, the reference for later
-     changes to the plug-in path.
+   - **All original jobs present:** all 39,582 are in every run. Only the
+     node-failure resubmission rows (`resub_*`) differ, because placement
+     changes which running jobs a node failure splits.
+   - **Columns:** each power run has the baseline's 37 columns plus
+     `site_factor`. At 764.73M it ranges from 20.9M to 738.2M points
+     (median 371.7M).
+   - **High-power** means predicted > 500 W per node. At the dominant scale
+     the shift away from the evening window is larger, which is the rule's
+     intended direction.
+   - **Deterministic:** at each scale, two runs are identical. The
+     764.73M run is kept as `results/baseline_power_<sha>.pkl`, the
+     reference for later changes to the plug-in path.
 3. **Tests:** `python -m pytest` gives 142 passed and 1 expected failure
    (#49).
 4. **Data policy:** the diff and review page were grepped for site names

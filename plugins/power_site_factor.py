@@ -25,7 +25,7 @@ Config:
 
     PrioritySiteFactorPlugin: plugins/power_site_factor.py
     PrioritySiteFactorParameters:
-      max_points: 30000000
+      max_points: 764730000
       p_min: 0
       p_max: 800
       alpha: 2

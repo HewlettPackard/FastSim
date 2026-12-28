@@ -41,7 +41,8 @@ initialize: True # Whether to start the simulator with an intial state at sim_st
 # predicted_power and predicted_runtime inputs below.
 PrioritySiteFactorPlugin: plugins/power_site_factor.py
 PrioritySiteFactorParameters:
-  max_points: 30000000   # priority points at the strongest preference
+  max_points: 764730000  # priority points at the strongest preference: the sum of
+                         # the PriorityWeight* values, so the power term dominates
   p_min: 0               # predicted power per node (W) is clamped to [p_min, p_max]
   p_max: 800
   alpha: 2
