@@ -228,4 +228,14 @@ reader fixture no longer sets `system`.
 
 ## Verification
 
-VERIFICATION
+| Check | Result |
+|---|---|
+| No plug-in, `configs/kestrel_baseline_conf.yaml` (local; gains `"*repair*"`, loses `system` and the HPE options), Kestrel 2024-09-01 to 09-04 | byte-identical to `results/baseline_d37ab71.pkl`: 39,620 rows × 37 columns (`scripts/compare_results.py`) |
+| Power plug-in, `configs/kestrel_power_baseline_conf.yaml` (local; same edits), same window | byte-identical to `results/baseline_power_815b9da.pkl`: 39,724 rows × 38 columns |
+| Old parser vs new on every Kestrel node list | as in the table above: 0 differences except the two damaged historic lists |
+| `python -m pytest` | 160 passed, 1 expected failure (#49) |
+| New tests on master's code | the 4 behaviour tests fail for the reason they test; the hostlist tests can't import `expand_hostlist` |
+| Data-policy grep on the branch diff, this note and the review page | clean; examples use synthetic node names |
+
+Both runs used `.venv/bin/python` (pandas 3) from the branch working
+tree; the baselines are master's (d37ab71 and 815b9da), unchanged since.
