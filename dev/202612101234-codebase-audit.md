@@ -1133,8 +1133,10 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     from the trace waited for its other parts) fixed there; Q16 (the
     "remove met dependencies" branch never fires; fixing it changes 2
     baseline rows' `dependency` and `ignore_in_eval`) recorded for a
-    decision. The unused `submitted_relevant`/`finished_relevant` (part of
-    Q11, #23) were removed with the restructure.
+    decision (moved to #23 in review). The unused
+    `submitted_relevant`/`finished_relevant` (part of Q11, #23) were
+    removed with the restructure. Q17 (zero association limits in the dump
+    drop trace jobs; not on Kestrel) was raised in review: issue #52.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

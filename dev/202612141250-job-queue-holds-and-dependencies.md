@@ -7,7 +7,8 @@
   (`dev/202612101234-codebase-audit.md`), plus Q13 from #15
   (`dev/202612102258-input-config-fixes.md`). New findings Q14 and Q15 were
   fixed here because the Q9 and Q13 fixes need them. Q16 was moved to #23
-  (agreed in review). Q17 came up in review and is recorded here, not fixed.
+  (agreed in review). Q17 came up in review and is recorded here; its fix
+  is #52.
 
 ## Summary
 
@@ -22,7 +23,7 @@
 | Q14 (new) | A dependency with no job condition (`--dependency=singleton`) crashed at load (`self.conditions[0]` on `None`). | Fixed by the Q13 restructure. |
 | Q15 (new) | An OR dependency on a job missing from the trace ignored that job, so it waited for the other parts. | The missing job counts as satisfied, so the OR list is satisfied. |
 | Q16 (new, not fixed) | `_clean_dependencies` never removes a dependency whose job IDs were all filtered out. | Moved to #23; fixing it changes two output columns. See "Q16" below. |
-| Q17 (new, not fixed) | Jobs from the trace are dropped at submit when the association dump has a zero MaxJobs or MaxSubmit, though the trace shows they were accepted. | Recorded for a decision; see "Q17" below. |
+| Q17 (new, not fixed) | Jobs from the trace are dropped at submit when the association dump has a zero MaxJobs or MaxSubmit, though the trace shows they were accepted. | Issue #52; see "Q17" below. |
 
 ## SLURM's dependency rules (checked against the source)
 
@@ -219,7 +220,7 @@ limit of the same kind applies.
   `MaxJobs` or `MaxSubmit` column, so no association limits are set and
   the drop never happens. The baseline run rejected nothing.
 
-A likely fix, which needs its own issue and a measured run on a dump that
+A likely fix, now issue #52, which needs a measured run on a dump that
 has these limits: treat a zero association limit from the dump as "no
 limit" for jobs in the trace, since the trace shows they were accepted.
 Log how many associations this applies to. Under that rule `Queue.rejected`
