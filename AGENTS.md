@@ -41,7 +41,7 @@ All source lives in `scheduler/`:
   power-aware factor is `plugins/power_site_factor.py`).
 - `post_process.py`, `plotting.py` — analysis and figures.
 - `interactive_shell.py` — Ctrl-C pause-time inspector of live sim state.
-- `aux_funcs.py` — parsing utilities (nodelists, submit lines).
+- `aux_funcs.py` — parsing utilities (SLURM hostlists, submit lines).
 
 Other directories: `configs/` (YAML configs; `default_conf.yaml` is the
 documented template, `kestrel_conf.yaml` the live power-aware example),

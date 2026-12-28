@@ -206,7 +206,6 @@ Examples: `configs/trace_only_conf.yaml` (minimal), `configs/default_conf.yaml`
 
 Most commonly edited keys include:
 
-- `system` — system identifier for node parsing conventions (e.g. default, kestrel)
 - `considered_partitions` — list of partitions to simulate (jobs in other partitions are ignored)
 - `initialize` — whether to build an initial running state at sim_start
 - `sim_start`, `sim_end` — ISO8601 timestamps, e.g. 2025-01-01T00:00:00
@@ -233,9 +232,14 @@ Examples (all are documented inline in `configs/default_conf.yaml`):
 
 ### Reservations and system behavior
 
-- `impromptu_reservation_names` — reservation names treated as reactive holds (do not cause advance draining)
-- `nodes_down_in_blades` — system-specific behavior for grouping node-down events
-- `hpe_restrictlong_sliding_reservations` — ARCHER2/HPE-specific behavior; ignored unless set
+- `impromptu_reservation_names` — reservation names treated as reactive holds (do not cause advance draining). Each entry is a name or a shell-style pattern, e.g. `"*repair*"` for every reservation with "repair" in its name.
+
+Node names (slurm.conf `NodeName=`/`Nodes=`, reservation node lists) are
+read as standard SLURM hostlists, e.g. `n[01-64]` or
+`x[1-2]c0s[0-7]b0n[0-1]`, so no per-system setting is needed. The
+`system`, `nodes_down_in_blades` and `hpe_restrictlong_sliding_reservations`
+options were removed in #21 and are rejected if set; give a site's
+maintenance reservations and node events in the dumps instead.
 
 ### Site-factor plug-ins and power-aware priority (optional)
 
@@ -498,7 +502,7 @@ Where tie-breaking is needed, FastSim uses unique IDs to keep ordering determini
   - `considered_partitions` excludes most jobs
   - `sim_start` / `sim_end` window does not overlap with job timestamps
   - dump scripts didn’t match expected columns/delimiters
-  - system-specific node naming conventions aren’t handled (see system: in config)
+  - reservation or node-event node names that don’t match the slurm.conf node names (they are ignored)
 
 ---
 
