@@ -353,14 +353,6 @@ def parse_arguments(argv=None):
     # Maximum number of steps in simulation
     parser.add_argument("--max_steps", type=int, default=0, help="Terminate sim after max steps (0 = run until done)")
 
-    # Power-aware scheduling parameters
-    parser.add_argument("--power_weight", type=int, default=0, help="Power priority weight")
-    parser.add_argument("--power_alpha", type=float, default=2, help="Power-opt exponent alpha")
-    parser.add_argument("--power_beta", type=float, default=2, help="Power-opt exponent beta")
-    parser.add_argument("--power_gamma", type=float, default=2, help="Power-opt exponent gamma")
-    parser.add_argument("--power_tbs", type=float, default=5, help="Time to start boosting high power jobs")
-    parser.add_argument("--power_tbe", type=float, default=15, help="Time to stop boosting high power jobs")
-
     # Parallel (server) mode with strict lockstep
     parser.add_argument("--serve", action="store_true", help="Run as a blocking slice server for Digital Twin (strict lockstep)")
     parser.add_argument("--endpoint", type=str, default="ipc:///tmp/fastsim.sock",

@@ -20,9 +20,6 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-import numpy as np
-import pandas as pd
-
 class MFPrioritySorter:
     """
     Multifactor Priority sorting.
@@ -36,21 +33,15 @@ class MFPrioritySorter:
     _fairshare_priority
     _partition_priority
     _qos_priority
+    _site_priority
+    set_site_factor
+    update_site_factors
     """
     def __init__(
         self, init_time, 
         size_weight, age_weight, fairshare_weight, max_age, partition_weight,
         qos_weight, no_partition_priority_tiers, fairtree, total_nodes,
-        # Energy-aware parameters:
-        power_weight=0,           # PriorityWeightEnergy (if 0, energy factor is disabled)
-        re_fp=None,         # Path to CSV file with columns "time" and "re_availability"
-        P_min=None,               # Minimum expected power usage (Watts)
-        P_max=None,               # Maximum expected power usage (Watts)
-        power_alpha=None,         # Energy-Aware Scheduling configurable parameter
-        power_beta=None,          # Energy-Aware Scheduling configurable parameter
-        power_gamma=None,         # Energy-Aware Scheduling configurable parameter
-        power_time_boost_start=None,  # Energy-Aware Scheduling configurable parameter
-        power_time_boost_end=None     # Energy-Aware Scheduling configurable parameter
+        site_factor=None
     ):
         """
         Initialize the priority sorter.
@@ -66,12 +57,8 @@ class MFPrioritySorter:
             no_partition_priority_tiers: Boolean; if True then all partitions have the same priority.
             fairtree: the fairtree used in the fairshare algorithm.
             total_nodes: Total number of nodes (used to normalize the job size weight).
-            
-            power_weight: Weight for the energy-based priority boost.
-            re_fp: Path to CSV file with columns "time" (seconds) and "re_availability" ([0,1]).
-            P_min: Minimum expected job power (Watts).
-            P_max:  Maximum expected job power (Watts).
-            alpha, beta, gamma, time_boost_start, time_boost_end: configurable energy-aware sched params
+            site_factor: A site-factor plug-in (see site_factor.py), or None. Its
+                         value for a job is added to the priority without a weight.
         """
 
         self.size_weight = size_weight // total_nodes
@@ -104,26 +91,7 @@ class MFPrioritySorter:
         # Relevant for HPE ARCHER2
         self.no_partition_priority_tiers = no_partition_priority_tiers
 
-        # Energy-aware configuration
-        if power_weight > 0:
-            self.power_weight = power_weight
-            if P_min is None or P_max is None:
-                raise ValueError("P_min and P_max must be provided for regression energy model.")
-            self.P_min = P_min
-            self.P_max = P_max
-            self.power_alpha = power_alpha
-            self.power_beta = power_beta
-            self.power_gamma = power_gamma
-
-            # Create a lookup dictionary for RE availability if CSV path is provided.
-            if re_fp != "":
-                self._initialize_re_map(re_fp)
-            else:
-                self.re_map = None
-
-            self.power_time_boost_start = power_time_boost_start
-            self.power_time_boost_end = power_time_boost_end
-            
+        self.site_factor = site_factor
 
         self.priority_factors = []
         """
@@ -141,8 +109,8 @@ class MFPrioritySorter:
             self.priority_factors.append(self._partition_priority)
         if qos_weight:
             self.priority_factors.append(self._qos_priority)
-        if power_weight > 0:
-            self.priority_factors.append(self._power_priority)
+        if site_factor is not None:
+            self.priority_factors.append(self._site_priority)
 
     def sort(self, queue, time):
         """
@@ -224,153 +192,24 @@ class MFPrioritySorter:
         return job.qos.priority * self.qos_weight
     
 
-    # Energy-Aware Scheduling
-    
-    def _initialize_re_map(self, re_fp):
+    def _site_priority(self, job):
         """
-        Load RE availability data from CSV and create a dictionary mapping integer timestamps
-        to RE availability values. Also store the minimum and maximum timestamps.
+        Returns the job's site factor: the plug-in's value, added as is.
         """
-        df = pd.read_csv(re_fp)
-        # Convert the "time" column to datetime objects
-        df["time"] = pd.to_datetime(df["time"])
-        # Convert the datetime to integer seconds (Unix timestamp). Convert
-        # the unit first: pandas 3 parses these strings to datetime64[us],
-        # not [ns], so the integer value depends on the unit (#17).
-        df["time"] = df["time"].dt.as_unit("s").astype(np.int64)
-        df.sort_values("time", inplace=True)
-        self.re_map = dict(zip(df["time"], df["re_availability"]))
-        self.re_min_time = min(self.re_map.keys())
-        self.re_max_time = max(self.re_map.keys())
+        return job.site_factor
 
-
-    def _get_re_availability(self, current_time):
+    def set_site_factor(self, job, time):
         """
-        Given the current simulation time (in whole seconds), return the RE availability.
-        Uses a precomputed dictionary (self.re_map) for quick lookup.
-        Clamps the value to the boundary if current_time is outside the available data range.
+        At submit: give the site-factor plug-in, if any, the chance to set
+        the job's site factor (SLURM's site_factor_g_set).
         """
-        if self.re_map is None:
-            return 0.0
+        if self.site_factor is not None:
+            job.site_factor = self.site_factor.set(job, time)
 
-        # current_time is assumed to be an integer in seconds.
-        if current_time <= self.re_min_time:
-            return self.re_map[self.re_min_time]
-        elif current_time >= self.re_max_time:
-            return self.re_map[self.re_max_time]
-        else:
-            return self.re_map.get(current_time, 0.0)
-
-
-    def _power_priority_re(self, job):
+    def update_site_factors(self, time, pending_jobs, ended_jobs):
         """
-        Returns the energy-aware priority boost based on the current renewable energy availability.
+        Once per PriorityCalcPeriod: let the site-factor plug-in update the
+        site factors of pending jobs (SLURM's site_factor_g_update).
         """
-        # Determine current simulation time in seconds.
-        if hasattr(self.time, "timestamp"):
-            # Convert Timestamp to Unix seconds, then round and convert to int.
-            current_time = int(round(self.time.timestamp()))
-        else:
-            current_time = int(round(self.time))
-        
-        # Look up RE availability using the integer timestamp.
-        re_avail = self._get_re_availability(current_time)
-
-        # Expect job.predicted_power in Watts.
-        P_job = job.predicted_power
-        # Normalize predicted power usage to [0,1]
-        normalized_P = (P_job - self.P_min) / (self.P_max - self.P_min)
-        normalized_P = max(0.0, min(normalized_P, 1.0))
-        
-        # Determine the current hour (using self.time as a datetime or converting if needed)
-        if hasattr(self.time, "hour"):
-            current_hour = self.time.hour
-        else:
-            current_hour = datetime.fromtimestamp(self.time).hour
-        
-        # Use the optimized time window parameters
-        time_boost_start = self.power_time_boost_start
-        time_boost_end = self.power_time_boost_end
-
-        # Time-based boost
-        if time_boost_start <= current_hour < time_boost_end:
-            # Boost high-power jobs: the higher the normalized power, the higher the boost.
-            time_boost = normalized_P
-        else:
-            # Outside the solar window, boost low power jobs
-            time_boost = 1 - normalized_P
-
-        # RE-based boost: if RE is available, boost high-power jobs; if RE is low, boost low-power jobs.
-        if re_avail > 0:
-            # When renewable energy is abundant, boost high-power jobs.
-            re_boost = normalized_P * (re_avail ** self.power_alpha)
-        else:
-            # When renewable energy is scarce, boost low-power jobs.
-            re_boost = 1 - normalized_P
-
-
-        # Determine the blending weight based on the predicted runtime in hours.
-        runtime_hours = job.predicted_runtime / 3600  # Runtime predicted in seconds
-        # Blend_exponent parameter is optimized to control the steepness of the blend.
-        runtime_blend = min((runtime_hours / 8.0) ** self.power_beta, 1.0)
-
-        # Final boost blends the time-based and RE-based boosts based on a runtime-agnostic weight
-        # and a runtime-dependent weight
-        power_factor = ((runtime_blend + self.power_gamma) * time_boost + 
-                        (2 - runtime_blend - self.power_gamma) * re_boost) / 2
-
-        power_priority = self.power_weight * power_factor
-        
-        return power_priority
-    
-    
-    def _power_priority(self, job):
-        """
-        Three-zone power-aware priority
-
-            t < lead_start         : favour HIGH-power jobs
-            lead_start ≤ t < lead_end : favour LOW-power *proportional to how much
-                                        of the job’s runtime reaches >= lead_end*
-            t ≥ lead_end (= first steep penalty hour) : favour ALL low-power jobs
-
-        pref in [0,1] — 0 = most high-power friendly, 1 = most low-power friendly
-        final priority = power_weight · pref
-        """
-
-        # Normalised predicted power
-        if self.P_max == self.P_min:
-            return 0.0                        # degenerate guard
-        norm_P = (job.predicted_power - self.P_min) / (self.P_max - self.P_min)
-        norm_P = max(0.0, min(norm_P, 1.0))  # clamp
-
-        # Time helpers
-        now      = self.time
-        now_h    = now.hour + now.minute/60 + now.second/3600
-        run_h    = job.predicted_runtime / 3600.0
-
-        lead_lo  = self.power_time_boost_start
-        lead_hi  = self.power_time_boost_end       # first fully-penalised hour
-        pen_hi   = 24.0
-
-        # Zone logic 
-        if now_h < lead_lo:
-            # Before lead-in: clear high-power jobs
-            pref = norm_P
-
-        elif now_h < lead_hi:
-            # Lead-in: boost low-power in proportion to future overlap
-            if run_h <= 0.0:
-                overlap_frac = 0.0
-            else:
-                # job_lo = now_h
-                job_hi = now_h + run_h
-                overlap_h   = max(0.0, min(job_hi, pen_hi) - lead_hi)
-                overlap_frac = overlap_h / run_h   # 0 ≤ f ≤ 1
-
-            pref = (overlap_frac ** self.power_alpha) * (1.0 - norm_P) + (1.0 - (overlap_frac ** self.power_alpha)) * norm_P
-
-        else:
-            # Inside steep penalty window
-            pref = 1.0 - norm_P               # always favour low-power
-
-        return self.power_weight * pref
+        if self.site_factor is not None:
+            self.site_factor.update(time, pending_jobs, ended_jobs)

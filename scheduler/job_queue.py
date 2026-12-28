@@ -318,7 +318,7 @@ class Queue:
                     continue
 
                 # Submit this new job
-                new_job.submit_job()
+                self._submit(new_job)
 
                 # If this job is going to be cancelled, add it to the list of jobs_to_cancel
                 if new_job.cancel is not None:
@@ -354,6 +354,32 @@ class Queue:
         # Check if any of the new jobs_to_cancel should be cancelled now
         # and, if so, cancel them
         self._check_cancel_jobs()
+
+    def _submit(self, job, time=None):
+        """
+        Submit a job (see Job.submit_job) and set its site factor, if a
+        site-factor plug-in is loaded (#20).
+        """
+        job.submit_job(time)
+        self.priority_sorter.set_site_factor(job, self.time)
+
+    def update_site_factors(self, time, ended_jobs):
+        """
+        Once per PriorityCalcPeriod: let the site-factor plug-in, if any,
+        update the pending jobs' site factors, then re-sort the main and
+        reservation queues so the new values take effect (#20).
+
+        Arguments:
+        - time: the current time
+        - ended_jobs: the jobs that ended since the last update
+        """
+        if self.priority_sorter.site_factor is None:
+            return
+        pending_jobs = [job for jobs in self.pending_lists() for job in jobs]
+        self.priority_sorter.update_site_factors(time, pending_jobs, ended_jobs)
+        self.priority_sorter.sort(self.queue, time)
+        for res_queue in self.reservations.values():
+            self.priority_sorter.sort(res_queue, time)
 
     def _enqueue(self, job):
         """
@@ -481,7 +507,7 @@ class Queue:
                     continue
 
                 # Submit this job to the queue
-                job.submit_job(self.time)
+                self._submit(job, self.time)
                 released.append(i_job)
 
                 if job.cancel is not None:

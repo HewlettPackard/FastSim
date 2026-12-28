@@ -35,7 +35,10 @@ All source lives in `scheduler/`:
   (`{reservation: {(start, end): set(nodes)}}`) is the node-availability model.
 - `fairshare.py` — fairshare association tree with usage decay.
 - `priority_sorters.py` — multi-factor priority (age/size/fairshare/
-  partition/QOS) plus optional additive power-aware factor.
+  partition/QOS) plus an optional site factor from a plug-in.
+- `site_factor.py` — loads the site-factor plug-in (SLURM's
+  `PrioritySiteFactorPlugin`); plug-ins live in `plugins/` (the
+  power-aware factor is `plugins/power_site_factor.py`).
 - `post_process.py`, `plotting.py` — analysis and figures.
 - `interactive_shell.py` — Ctrl-C pause-time inspector of live sim state.
 - `aux_funcs.py` — parsing utilities (nodelists, submit lines).

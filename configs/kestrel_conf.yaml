@@ -35,13 +35,19 @@ sim_start: '2024-09-01T00:00:00'
 sim_end: '2024-09-15T00:00:00'
 initialize: True # Whether to start the simulator with an intial state at sim_start
 
-# Energy-Aware Scheduling Parameters
-power_model: "regression"
-#re_fp: "power_data/re_availability.csv" # renewable-energy availability; disabled
-re_fp: ""
-Pmin: 0
-Pmax: 800
-Pdefault: 600
+# Power-aware priority: a site-factor plug-in (see the README). Its value is
+# added to each job's priority without a weight, as SLURM's
+# PrioritySiteFactorPlugin does; max_points sets its scale. It needs the
+# predicted_power and predicted_runtime inputs below.
+PrioritySiteFactorPlugin: plugins/power_site_factor.py
+PrioritySiteFactorParameters:
+  max_points: 30000000   # priority points at the strongest preference
+  p_min: 0               # predicted power per node (W) is clamped to [p_min, p_max]
+  p_max: 800
+  alpha: 2
+  boost_start: 5         # hour of day: favour high-power jobs before this
+  boost_end: 15          # hour of day: favour low-power jobs from this
+Pdefault: 600            # power per node (W) when a job has no energy data; also the plug-in's fallback
 
 save_interval_steps: 50000
 max_switch_nodes: 256

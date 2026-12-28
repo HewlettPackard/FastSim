@@ -31,6 +31,7 @@ from config import get_config
 from partition import Partitions
 from job_queue import Queue, JobState, Job
 from priority_sorters import MFPrioritySorter
+from site_factor import load_site_factor_plugin
 from fairshare import FairTree
 from data_reader import SlurmDataReader
 from interactive_shell import InteractiveShell
@@ -261,13 +262,7 @@ class Controller:
             self.config.PriorityWeightPartition, self.config.PriorityWeightQOS,
             len({ partition.priority_tier for partition in self.partitions.partitions }) == 1,
             self.fairtree, len(self.partitions.nodes),
-            power_weight=getattr(self.config, "power_weight", 0),
-            re_fp=getattr(self.config, "re_fp", None),
-            power_alpha=getattr(self.config, "power_alpha", None),
-            power_beta=getattr(self.config, "power_beta", None),
-            power_gamma=getattr(self.config, "power_gamma", None),
-            power_time_boost_start=getattr(self.config, "power_time_boost_start", None),
-            power_time_boost_end=getattr(self.config, "power_time_boost_end", None)
+            site_factor=load_site_factor_plugin(self.config),
         )
         """
         Initialize the Multifactor Priority sorter we will use to sort the queue.
@@ -554,8 +549,13 @@ class Controller:
 
         self.job_history = []
         """
-        Keeps track of all simulated jobs. This is only used
-        in analysis.
+        Keeps track of all simulated jobs, in the order they ended. Used in
+        analysis, and to tell a site-factor plug-in which jobs have ended.
+        """
+
+        self._site_factor_seen = 0
+        """
+        How many job_history entries the site-factor plug-in has been given.
         """
 
         self.step_cnt = 0
@@ -839,6 +839,11 @@ class Controller:
         # Recalculate the fairtree based on the new state
         if fairtree:
             self.fairtree.fairshare_calc(self.running_jobs, self.time)
+            # Then the site factors, as SLURM updates them once per
+            # PriorityCalcPeriod (#20); the jobs that ended since the last
+            # update are the ones appended to job_history since then
+            self.queue.update_site_factors(self.time, self.job_history[self._site_factor_seen:])
+            self._site_factor_seen = len(self.job_history)
 
         
         pre_sched_running_jobs = len(self.running_jobs)

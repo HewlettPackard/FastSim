@@ -74,7 +74,6 @@ defaults = {
     "PriorityWeightJobSize" : 0, # An integer value that sets the degree to which the job size component contributes to the job's priority.
     "PriorityWeightPartition" : 0, # Partition factor used by priority/multifactor plugin in calculating job priority.
     "PriorityWeightQOS" : 0, # An integer value that sets the degree to which the Quality Of Service component contributes to the job's priority.
-    "PriorityWeightPower" : 0, # An integer value that sets the degree to which the Power component contributes to the job's priority.
 
     "JobRequeue" : 1, # This option controls the default ability for batch jobs to be requeued. Jobs may be requeued explicitly by a system 
                       # administrator, after node failure, or upon preemption by a higher priority job. If JobRequeue is set to a value of 1, 
@@ -113,6 +112,17 @@ defaults = {
     "resv_dump_historic" : None,
 }
 
+
+# Options that are no longer read. The power-aware priority factor is a
+# site-factor plug-in now (PrioritySiteFactorPlugin, see site_factor.py and
+# plugins/power_site_factor.py; #20). Setting one of these in the YAML is an
+# error, so a config doesn't silently run without the factor it asks for.
+# PriorityWeightPower is not a SLURM option; a slurm.conf that sets it gets
+# a warning.
+removed_options = (
+    "PriorityWeightPower", "power_weight", "power_alpha", "power_beta", "power_gamma",
+    "power_time_boost_start", "power_time_boost_end", "Pmin", "Pmax", "re_fp", "power_model",
+)
 
 # These are Slurm configurable parameters, but not yet implemented.
 # max_rpc_cnt               # If the number of active threads in the slurmctld daemon is equal to or larger than this value, defer scheduling of jobs.
@@ -174,9 +184,12 @@ def read_slurm_conf_params(slurm_conf):
     entry without a value (e.g. `bf_continue`) is True.
     """
     by_lower = {key.lower(): key for key in defaults}
+    removed = {key.lower() for key in removed_options}
     params = {}
     for line in read_slurm_conf(slurm_conf):
         for key, value in line:
+            if key.lower() in removed:
+                print(f"Warning: slurm.conf {key} is not read (see PrioritySiteFactorPlugin in the README)")
             if key.lower() == "schedulerparameters":
                 # R7, kept until #27 fixes it in its own measured PR: the
                 # original parser stripped the *characters* of
@@ -204,6 +217,14 @@ def get_config(config_file):
     if missing_fields:
         raise ValueError(
             "Missing mandatory fields {} in config file at {}".format(missing_fields, config_file)
+        )
+
+    set_removed = sorted(set(config_dict) & set(removed_options))
+    if set_removed:
+        raise ValueError(
+            f"Config file {config_file} sets {', '.join(set_removed)}, which are no longer read: "
+            "the power-aware priority factor is a site-factor plug-in "
+            "(PrioritySiteFactorPlugin and PrioritySiteFactorParameters; see the README)"
         )
 
     # Precedence: YAML > slurm.conf > built-in defaults. Built from a copy, so

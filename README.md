@@ -42,7 +42,7 @@ FastSim models (approximately):
 - Advanced reservations (from both current and historical reservation dumps)
 - Backfilling (time-sliced approximation intended to match “throughput” behavior)
 - Node state events (drain/down/up handling with pragmatic approximations)
-- Optional power-aware priority (requires predicted power + runtime inputs)
+- Optional site-factor priority plug-ins, including a power-aware one (requires predicted power + runtime inputs)
 
 ---
 
@@ -58,6 +58,7 @@ Some notable behaviors are not implemented (or only partially approximated):
 - OR (`?`) dependencies on a job array (the run stops with `NotImplementedError`)
 - `afterok`/`afternotok` dependencies are treated as `afterany`, and `+time` offsets are ignored
 - Jobs still waiting when the run ends (on a dependency, a reservation or a QOS submit hold) and jobs rejected at submit are not in the results; the run log ends with a warning that counts them
+- Built-in priority factors are recomputed when a queue is sorted, not once per `PriorityCalcPeriod` as in SLURM (site factors do follow `PriorityCalcPeriod`)
 - Many SLURM flags/edge-case reservation behaviors
 
 FastSim aims to be “right enough” for aggregate scheduling research on a given system/workload once calibrated, not a drop-in replacement for SLURM.
@@ -75,10 +76,12 @@ FastSim aims to be “right enough” for aggregate scheduling research on a giv
   - `job_queue.py` — job objects, queues, holds/limits, dependencies
   - `fairshare.py` — fairshare tree + decay
   - `priority_sorters.py` — priority calculation and job ordering
+  - `site_factor.py` — loads a site-factor plug-in (`PrioritySiteFactorPlugin`)
   - `post_process.py` — post-processing utilities (e.g., down-node job splitting)
   - `plotting.py` — plotting helpers (optional)
   - `interactive_shell.py` — Ctrl-C pause shell (inspect simulation state)
   - `aux_funcs.py` — parsing utilities (nodelists, submit lines, etc.)
+- `plugins/` — site-factor plug-ins (`power_site_factor.py`: power-aware priority)
 - `configs/` — example YAML configs
 - `scripts/` — scripts to dump SLURM data (`slurm_dump.sh`, `slurm_dump_anon.sh`)
 - `tests/` — pytest suite (synthetic inputs; `python -m pytest`)
@@ -234,21 +237,35 @@ Examples (all are documented inline in `configs/default_conf.yaml`):
 - `nodes_down_in_blades` — system-specific behavior for grouping node-down events
 - `hpe_restrictlong_sliding_reservations` — ARCHER2/HPE-specific behavior; ignored unless set
 
-### Power-aware scheduling (optional)
+### Site-factor plug-ins and power-aware priority (optional)
 
-To enable power-aware prioritization you typically add:
+FastSim mirrors SLURM's `PrioritySiteFactorPlugin`: a plug-in adds a
+site-defined value, the job's site factor, to its multifactor priority
+**without a weight** (its own parameters set the scale). As in SLURM, the
+plug-in is called at submit and once per `PriorityCalcPeriod`.
 
-- `predicted_power` — path to a pickle mapping job IDs → predicted power (or equivalent structure used by the reader)
-- `predicted_runtime` — path to a pickle mapping job IDs → predicted runtime
-- `Pdefault` — default power-per-node fallback
+- `PrioritySiteFactorPlugin` — a Python file, relative to the repo root or absolute
+- `PrioritySiteFactorParameters` — a mapping passed to the plug-in
 
-FastSim’s priority sorter is constructed with:
+A plug-in file defines `create(parameters, config)`, which checks the
+parameters and returns an object with `set(job, now)` (the job's site
+factor at submit) and `update(now, pending_jobs, ended_jobs)` (may assign
+`job.site_factor` for pending jobs). See `scheduler/site_factor.py`. When a
+plug-in is loaded, the results gain a `site_factor` column.
 
-- `power_weight` (defaults to 0 if not present)
-- `power_alpha`, `power_beta`, `power_gamma`
-- `power_time_boost_start`, `power_time_boost_end`
+`plugins/power_site_factor.py` is the power-aware factor. By the time of
+day, it favours jobs with high or low predicted power per node, up to
+`max_points` priority points. A job without a prediction uses the mean
+measured power of the jobs that ended in the last day (or `Pdefault`), and
+its time limit for runtime. It needs:
 
-See `configs/kestrel_conf.yaml` for an example.
+- `predicted_power` — path to a pickle of job IDs (`job_array_id`) → predicted power per node (W)
+- `predicted_runtime` — path to a pickle of job IDs → predicted runtime (s)
+
+See the plug-in's docstring for its parameters and `configs/kestrel_conf.yaml`
+for an example. The old options (`power_weight`, `power_alpha`/`beta`/`gamma`,
+`power_time_boost_*`, `Pmin`/`Pmax`, `re_fp`, `power_model`) are rejected, and
+slurm.conf's `PriorityWeightPower` (not a SLURM option) is not read.
 
 ---
 
