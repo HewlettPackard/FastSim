@@ -94,7 +94,7 @@ def test_the_old_power_options_are_rejected(tmp_path):
     # They were read nowhere (C3), so a config that set them ran without the
     # factor it asked for. Now it fails, pointing to the plug-in.
     path = write_inputs(tmp_path, [], extra_yaml="power_weight: 1000\nPmin: 0\n")
-    with pytest.raises(ValueError, match="Pmin, power_weight, which are no longer read.*PrioritySiteFactorPlugin"):
+    with pytest.raises(ValueError, match=r"no longer read: Pmin, power_weight \(the power-aware.*PrioritySiteFactorPlugin"):
         get_config(path)
 
 

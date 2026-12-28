@@ -578,13 +578,8 @@ class Queue:
             # missing value under pandas 3) is truthy, so it must not reach
             # the name check below (#17).
             if not isinstance(job.reservation, str) or not job.reservation:
-                # ARCHER2 specific, short qos is automically has short resv
-                if job.qos.name == "short":
-                    job.reservation = "shortqos"
-                else:
-                    job.reservation = ""
+                job.reservation = ""
                 continue
-                # continue
 
             if job.reservation not in valid_reservations:
                 removed_res.add(job.reservation)

@@ -1,6 +1,8 @@
 """Tests for config loading (scheduler/config.py)."""
 from datetime import timedelta
 
+import pytest
+
 import config
 
 
@@ -80,3 +82,18 @@ def test_slurm_conf_keys_are_case_insensitive_and_comments_ignored(tmp_path):
     ))
     assert c.KillWait == timedelta(seconds=45)
     assert c.PriorityWeightAge == 1000
+
+
+def test_system_specific_options_are_rejected(tmp_path):
+    # #21: system (node naming) and the ARCHER2/LUMI modes are gone. A
+    # config that still sets them fails and says why, rather than running
+    # without the behaviour it asks for, even when it sets them to "off".
+    yaml_path = write_inputs(
+        tmp_path, "",
+        yaml_extra='system: "kestrel"\nnodes_down_in_blades: False\nhpe_restrictlong_sliding_reservations: ""\n',
+    )
+    with pytest.raises(ValueError) as error:
+        config.get_config(yaml_path)
+    message = str(error.value)
+    assert "no longer read: hpe_restrictlong_sliding_reservations, nodes_down_in_blades (the ARCHER2/LUMI" in message
+    assert "system (node names are read as standard SLURM hostlists" in message

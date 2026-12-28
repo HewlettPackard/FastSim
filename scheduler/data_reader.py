@@ -21,6 +21,7 @@
 # SOFTWARE.
 
 import re, sys
+from fnmatch import fnmatchcase
 from collections import defaultdict
 import datetime; from datetime import timedelta
 from copy import deepcopy
@@ -33,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 from aux_funcs import (
-    convert_nodelist_to_node_nums, timelimit_str_to_timedelta, convert_to_raw, get_sbatch_cli_arg, split_and_mask_events, print_and_log,
+    expand_hostlist, timelimit_str_to_timedelta, convert_to_raw, get_sbatch_cli_arg, split_and_mask_events, print_and_log,
     expand_array_job_id,
 )
 from slurm_conf import read_slurm_conf, options as slurm_conf_options
@@ -113,11 +114,8 @@ class SlurmDataReader:
         self.job_dump = sim_config.job_dump
         self.qos_dump = sim_config.qos_dump
         self.impromptu_reservation_names = sim_config.impromptu_reservation_names
-        self.system = sim_config.system
 
-    def get_nodes_partitions(
-        self, considered_partitions, hpe_restrictlong_sliding_res, max_sim_t, nodes_down_in_blades, sim_start, sim_end
-    ):
+    def get_nodes_partitions(self, considered_partitions, max_sim_t, sim_start, sim_end):
         """
         Gets node, partition, and reservation data from Slurm dump files.
         """
@@ -127,13 +125,9 @@ class SlurmDataReader:
         
         partition_data, nid_partitions, nid_weight = self.get_node_and_partition_data_from_slurm_conf(considered_partitions)
         
-        nid_data, hpe_restrictlong_nids = self.gather_node_data_from_events_resv_and_conf(nid_partitions, nid_weight, df_events, df_resv)
+        nid_data = self.gather_node_data_from_events_resv_and_conf(nid_partitions, nid_weight, df_events, df_resv)
 
-        nid_data, hpe_restrictlong_nids = self.handle_hpe_specific_features(
-            nid_data, hpe_restrictlong_nids, hpe_restrictlong_sliding_res, nodes_down_in_blades, df_resv
-        )
-            
-        return nid_data, partition_data, valid_resv, resv_end_times, hpe_restrictlong_nids
+        return nid_data, partition_data, valid_resv, resv_end_times
 
     def get_node_events(self, max_sim_t, sim_start):
         """
@@ -219,7 +213,7 @@ class SlurmDataReader:
 
         # Convert the nodelist string to a list of node names
         df_resv["NODELIST"] = df_resv["NODELIST"].apply(
-            lambda nodelist: convert_nodelist_to_node_nums(nodelist, self.system)
+            lambda nodelist: expand_hostlist(nodelist)
         )
 
         # Get a list of all valid reservation names
@@ -231,9 +225,13 @@ class SlurmDataReader:
         # this here as well significantly cuts down the number of reservations we need to handle per node.
         df_resv = self.merge_reservations(df_resv)
 
-        # Declare Impromptu reservations (reservations not made in advance)
-        # Note: Hardcoding "repair" reservations as impromptu, though this is based on this specific naming convention.
-        df_resv["IMPROMPTU"] = df_resv.RESV_NAME.apply(lambda name: True if name in self.impromptu_reservation_names or "repair" in name else False)
+        # Declare Impromptu reservations (reservations not made in advance).
+        # Each entry of impromptu_reservation_names is a name or a shell-style
+        # pattern (e.g. "*repair*"), matched case-sensitively as SLURM
+        # reservation names are.
+        df_resv["IMPROMPTU"] = df_resv.RESV_NAME.apply(
+            lambda name: any(fnmatchcase(name, pattern) for pattern in self.impromptu_reservation_names)
+        )
 
         # Filter reservations to remove those ending before the start date
         df_resv = df_resv[df_resv["END_TIME"].between(sim_start, sim_end)]
@@ -335,7 +333,7 @@ class SlurmDataReader:
             elif item in nodesets:
                 nids.extend(nodesets[item])
             else:
-                nids.extend(convert_nodelist_to_node_nums(item, self.system))
+                nids.extend(expand_hostlist(item))
         return nids
 
     def get_node_and_partition_data_from_slurm_conf(self, considered_partitions):
@@ -353,7 +351,7 @@ class SlurmDataReader:
             ))
             # Weight: higher weight nodes are selected later (default is 1)
             weight = int(node_options.get("weight", 1))
-            for nid in convert_nodelist_to_node_nums(node_names, self.system):
+            for nid in expand_hostlist(node_names):
                 nid_features[nid] = features
                 nid_weight[nid] = weight
 
@@ -433,8 +431,7 @@ class SlurmDataReader:
                              'resv_schedule': a list of reservations for the node
                              'nid_partitions': a list of partitions to which the node is available
         """
-        # hpe_restrictlong_nids is HPE ARCHER2 specific
-        nid_data, hpe_restrictlong_nids = {}, []
+        nid_data = {}
 
         # nid_partitions is a defaultdict where the keys are Node IDs (e.g. 'x3000c0s29b0n0') 
         # and the values are sets of partition names (e.g. {'standard', 'short', 'long'}). 
@@ -463,13 +460,6 @@ class SlurmDataReader:
             full_resv_schedule = []
             
             for _, row in df_resv.loc[(df_resv.NODELIST == nid)].iterrows():
-                #### HPE SPECIFIC BEHAVIOR ####
-                # Think this behaviour is being controlled by a maintenance script running in a
-                # screen session
-                if row.RESV_NAME == "HPE_RestrictLongJobs":
-                    hpe_restrictlong_nids.append(nid)
-                    continue
-                #### END HPE SPECIFIC BEHAVIOR ####
                 full_resv_schedule.append((row.START_TIME, row.END_TIME, row.RESV_NAME, row.IMPROMPTU))
 
             # Merge adjacent reservations
@@ -493,7 +483,7 @@ class SlurmDataReader:
                 "partitions" : nid_partitions[nid]
             }
 
-        return nid_data, hpe_restrictlong_nids
+        return nid_data
 
     def merge_adjacent_down_events(self, down_schedule):
         """
@@ -780,18 +770,6 @@ class SlurmDataReader:
             lambda row: row.ReqNodes if row.AllocNodes == 0 else row.AllocNodes, axis=1
         )
 
-        # ARCHER2 specific
-        # Some error in slurm accounting, can correct for case of one other user in account
-        num_broken, num_fixed = len(df_jobs.loc[(df_jobs.User == "00:00:00")]), 0
-        for i, anomalous_row in df_jobs.loc[(df_jobs.User == "00:00:00")].iterrows():
-            acc_users = df_jobs.loc[(df_jobs.Account == anomalous_row.Account)].User.unique()
-            if len(acc_users) == 2:
-                num_fixed += 1
-                df_jobs.at[i, "User"] = (
-                    acc_users[1] if acc_users[0] == "00:00:00" else acc_users[0]
-                )
-        print("Corrected {} of {} users with name 00:00:00".format(num_fixed, num_broken))
-
 
         print_and_log(logger, 'Getting job power/energy data.')
         # Check for energy anomalies:
@@ -1005,366 +983,3 @@ class SlurmDataReader:
         print_and_log(logger, 'Finished initializing jobs data.')
 
         return df_jobs
-
-
-    def handle_hpe_specific_features(self, nid_data, hpe_restrictlong_nids, hpe_restrictlong_sliding_res, nodes_down_in_blades, df_resv):
-        # ====================================================================================== |
-        # The code from this point on is all specific to Lumi/Archer. If nodes_down_in_blades    |
-        # and hpe_restrictlong_sliding_res are set as False, and '' in the config file, then     |
-        # this can all be safely ignored.                                                        |
-        # ====================================================================================== |
-
-        # It looks like LUMI puts blades with a down node into a maintenance reservation that
-        # blocks all jobs. Recreate this by putting all the nodes in blade down when one of them
-        # goes down
-        if nodes_down_in_blades:
-            # Give all nodes in blade same down schedule
-            for first_blade_nid in list(nid_data)[::4]:
-                shared_drain_schedule = [
-                    down_block
-                    for nid in range(first_blade_nid, first_blade_nid + 4)
-                        if nid in nid_data
-                        for down_block in nid_data[nid]["down_schedule"]
-                            if down_block[2] == "DRAIN"
-                ]
-
-                for nid in range(first_blade_nid, first_blade_nid + 4):
-                    if nid not in nid_data:
-                        continue
-
-                    for drain_block in shared_drain_schedule:
-                        # If any overlap with existing DRAINs on the node, assume this node was
-                        # in a maintenance reservation
-                        if any(
-                            max(
-                                0,
-                                (
-                                    min(block[0] + block[1], drain_block[0] + drain_block[1]) -
-                                    max(block[0], drain_block[0])
-                                ).total_seconds()
-                            )
-                            for block in nid_data[nid]["down_schedule"]
-                                if block[2] == "DRAIN"
-                        ):
-                            nid_data[nid]["down_schedule"].append(list(drain_block))
-
-                    nid_data[nid]["down_schedule"].sort(key=lambda schedule: schedule[0])
-
-                    i_event = 0
-                    while i_event < len(nid_data[nid]["down_schedule"]) - 1:
-                        event = nid_data[nid]["down_schedule"][i_event]
-                        next_event = nid_data[nid]["down_schedule"][i_event + 1]
-
-                        if event[0] + event[1] <= next_event[0]:
-                            i_event += 1
-                            continue
-
-                        else:
-                            nid_data[nid]["down_schedule"][i_event][1] = max(
-                                event[1], next_event[0] + next_event[1] - event[0]
-                            )
-                            nid_data[nid]["down_schedule"][i_event][2] = "DRAIN"
-                            nid_data[nid]["down_schedule"][i_event][3] = "blade down maintenance"
-                            nid_data[nid]["down_schedule"].pop(i_event + 1)
-                            continue
-
-                    nid_data[nid]["down_schedule"].sort(
-                        key=lambda schedule: schedule[0], reverse=True
-                    )
-
-        # The following code is different implementations of the HPE sliding maintenance reservation (HPE specific)
-        if "-" in hpe_restrictlong_sliding_res:
-            hpe_restrictlong_sliding_res, submit_hrs_before = (
-                hpe_restrictlong_sliding_res.split("-")
-            )
-            submit_hrs_before = int(submit_hrs_before)
-        else:
-            submit_hrs_before = 0
-
-        if (
-            hpe_restrictlong_sliding_res == "dynamic" or
-            hpe_restrictlong_sliding_res == "dynamic+const" or
-            hpe_restrictlong_sliding_res == "dynamic+%extra"
-        ):
-            target_num_hpe_restrictlong = len(hpe_restrictlong_nids)
-            if hpe_restrictlong_sliding_res == "dynamic+const":
-                hpe_restrictlong_nids_cpy = set(hpe_restrictlong_nids)
-                hpe_restrictlong_nids = defaultdict(lambda: hpe_restrictlong_nids_cpy.copy())
-            else:
-                hpe_restrictlong_nids = defaultdict(set)
-
-            hpe_restrictlong_nids_nosubmitearly = defaultdict(set)
-
-            for nid, data in nid_data.items():
-                if not data["down_schedule"] or nid in hpe_restrictlong_nids:
-                    continue
-
-                for down_schedule in data["down_schedule"]:
-                    if down_schedule[2] == "DOWN":
-                        continue
-
-                    reason_prefix = down_schedule[3].split(" ")[0]
-
-                    if not reason_prefix.isupper():
-                        continue
-
-                    # Nodes go down in sets of 4 like this
-                    nid_prefix = re.sub("[!^0-9]", "", nid)
-                    nid_num_str = re.sub("[^0-9]", "", nid)
-                    digits, nid_num = len(nid_num_str), int(nid_num_str)
-
-                    nids = {
-                        str(nid) for nid in range(nid_num - nid_num % 4, nid_num - nid_num % 4 + 4)
-                    }
-                    for nid in list(nids):
-                        nids.remove(nid)
-                        while len(nid) < digits:
-                            nid = "0" + nid
-                        nid = nid_prefix + nid
-                        nids.add(nid)
-
-                    first_submit = (
-                        down_schedule[0].replace(minute=0, second=0) -
-                        timedelta(hours=submit_hrs_before, minutes=5)
-                    )
-                    for submit_hr in range(
-                        int(down_schedule[1] / timedelta(hours=1)) + submit_hrs_before + 2
-                    ):
-                        hpe_restrictlong_nids[
-                            first_submit + timedelta(hours=submit_hr)
-                        ].update(nids)
-                    for submit_hr in range(int(down_schedule[1] / timedelta(hours=1)) + 1):
-                        hpe_restrictlong_nids_nosubmitearly[
-                            first_submit + timedelta(hours=submit_hr)
-                        ].update(nids)
-
-
-            if hpe_restrictlong_sliding_res == "dynamic":
-                rev_submit_hrs = sorted(hpe_restrictlong_nids, reverse=True)
-                for prev_submit_hr, submit_hr in zip(rev_submit_hrs[1:], rev_submit_hrs[:-1]):
-                    new_nids = list(
-                        hpe_restrictlong_nids[submit_hr] - hpe_restrictlong_nids[prev_submit_hr]
-                    )
-                    for new_nid in new_nids[
-                        :max(
-                            (
-                                target_num_hpe_restrictlong -
-                                len(hpe_restrictlong_nids[prev_submit_hr])
-                            ),
-                            0
-                        )
-                    ]:
-                        hpe_restrictlong_nids[prev_submit_hr].add(new_nid)
-
-            # Assume that at any given time there are some % extra compute blades in the hpelong
-            # reservation than the ones that are actually down for doing work on
-            if hpe_restrictlong_sliding_res == "dynamic+%extra":
-                rev_submit_hrs = sorted(hpe_restrictlong_nids, reverse=True)
-                for prev_submit_hr, submit_hr in zip(rev_submit_hrs[1:], rev_submit_hrs[:-1]):
-                    prev_blade_nids = {
-                        tuple( nid for nid in range(first_nid, first_nid + 4) )
-                        for first_nid in sorted(hpe_restrictlong_nids[prev_submit_hr])[::4]
-                    }
-                    blade_nids = {
-                        tuple( nid for nid in range(first_nid, first_nid + 4) )
-                        for first_nid in sorted(hpe_restrictlong_nids[submit_hr])[::4]
-                    }
-                    new_blade_nids = list(blade_nids - prev_blade_nids)
-                    # XXX Currently set to 30% XXX
-                    target_blade_nids = int(
-                        (len(hpe_restrictlong_nids_nosubmitearly[prev_submit_hr]) / 5) * 1.3 + 1
-                    )
-                    for blade_nids in new_blade_nids[
-                        :max(target_blade_nids - len(prev_blade_nids), 0)
-                    ]:
-                        hpe_restrictlong_nids[prev_submit_hr].update(blade_nids)
-
-        # Reservations split into multiple files representing sequences of maintenance nodes that
-        # were previously all piled together in one file
-        elif hpe_restrictlong_sliding_res != "" and "," in hpe_restrictlong_sliding_res:
-            hpe_restrictlong_nids_streams = []
-
-            for restrictlong_file in hpe_restrictlong_sliding_res.split(","):
-                df_hpelong = pd.read_csv(
-                    restrictlong_file,  delimiter=' ', lineterminator='\n',
-                    names=["Time", "NNodes", "NodeIDs"], encoding="ISO-8859-1"
-                )
-
-                hpe_restrictlong_nids_stream = {}
-                for _, row in df_hpelong.iterrows():
-                    t = (
-                        datetime.datetime.strptime(row.Time, "%Y-%m-%dT%H:%M:%S").replace(
-                            minute=0, second=0
-                        ) -
-                        timedelta(hours=1)
-                    )
-
-                    nids = set(convert_nodelist_to_node_nums(row.NodeIDs.strip("\r")), self.system)
-                    hpe_restrictlong_nids_stream[t] = nids
-
-                while hpe_restrictlong_nids_stream and t <= max(hpe_restrictlong_nids_stream):
-                    del hpe_restrictlong_nids_stream[max(hpe_restrictlong_nids_stream)]
-
-                t_i, t_f = min(hpe_restrictlong_nids_stream), max(hpe_restrictlong_nids_stream)
-
-                for time in list(hpe_restrictlong_nids_stream):
-                    later_time = time + timedelta(hours=1)
-                    while later_time not in hpe_restrictlong_nids_stream and later_time <= t_f:
-                        hpe_restrictlong_nids_stream[later_time] = (
-                            hpe_restrictlong_nids_stream[time]
-                        )
-                        later_time += timedelta(hours=1)
-
-                hpe_restrictlong_nids_streams.append(hpe_restrictlong_nids_stream)
-
-            hpe_restrictlong_nids = defaultdict(set)
-            for hpe_restrictlong_nids_stream in hpe_restrictlong_nids_streams:
-                for t, nids in hpe_restrictlong_nids_stream.items():
-                    hpe_restrictlong_nids[t].update(nids)
-
-        elif hpe_restrictlong_sliding_res != "": # file path to time - num nodes - node ids file
-            # Load and clean actual hpe long num nodes data
-            df_hpelong = pd.read_csv(
-                hpe_restrictlong_sliding_res,  delimiter=' ', lineterminator='\n',
-                names=["Time", "NNodes", "NodeIDs"], encoding="ISO-8859-1"
-            )
-
-            # NOTE: I think in the earlier months there are multiple difference reservations
-            # with their own node lists being recorded simultaneously, this is why the timestamps
-            # are mixed. Will need to try and disentangle these separate lists and combine them.
-
-            hpe_restrictlong_nids_streams = []
-
-            for _, row in df_hpelong.iterrows():
-                t = (
-                    datetime.datetime.strptime(row.Time, "%Y-%m-%dT%H:%M:%S").replace(
-                        minute=0, second=0
-                    ) -
-                    timedelta(hours=1)
-                )
-
-                nids = set(convert_nodelist_to_node_nums(row.NodeIDs.strip("\r")), self.system)
-
-                i_nids_stream, best_match = None, 0
-                for i_stream, (latest_nids, submit_nids) in enumerate(
-                    hpe_restrictlong_nids_streams
-                ):
-                    intersection = nids.intersection(latest_nids)
-                    if len(intersection) > best_match and len(intersection) > int(len(nids) / 4):
-                        i_nids_stream = i_stream
-                        best_match = len(intersection)
-
-                if i_nids_stream is None:
-                    hpe_restrictlong_nids_streams.append([nids, defaultdict(set, {t : nids})])
-                    continue
-
-                _, nids_stream = hpe_restrictlong_nids_streams[i_nids_stream]
-                while nids_stream and t <= max(nids_stream):
-                    del nids_stream[max(nids_stream)]
-                nids_stream[t] = nids
-                hpe_restrictlong_nids_streams[i_nids_stream][0] = nids
-
-                # All nodes
-                hpe_restrictlong_nids[t].update(
-                    convert_nodelist_to_node_nums(row.NodeIDs.strip("\r"), self.system)
-                )
-                # Latest nodelist entry
-                hpe_restrictlong_nids[t] = set(
-                    convert_nodelist_to_node_nums(row.NodeIDs.strip("\r"), self.system)
-                )
-                # nodelist with most nodes
-                hpe_restrictlong_nids[t] = max(
-                    hpe_restrictlong_nids[t],
-                    set(convert_nodelist_to_node_nums(row.NodeIDs.strip("\r")), self.system),
-                    key=lambda nids: len(nids)
-                )
-                # First nodelist entry (for filling gaps between entries with the later entry eg.
-                # assume that the entry represents a print of the reservation state just before it
-                # gets changed)
-                t += timedelta(hours=1)
-                if t not in hpe_restrictlong_nids:
-                    hpe_restrictlong_nids[t] = set(
-                        convert_nodelist_to_node_nums(row.NodeIDs.strip("\r"), self.system)
-                    )
-                # All nodes but assume moment before change
-                hpe_restrictlong_nids[t + timedelta(hours=1)].update(
-                    convert_nodelist_to_node_nums(row.NodeIDs.strip("\r"), self.system)
-                )
-
-                # Assuming the records are taken in chronological order and where there is a step
-                # back in time this means add these nodes to all hours between latest time and
-                # this step back in time
-
-            t_i, t_f = min(hpe_restrictlong_nids), max(hpe_restrictlong_nids)
-
-            # Assume entry is state the moment after changing reservation
-            for time in list(hpe_restrictlong_nids):
-                later_time = time + timedelta(hours=1)
-                while later_time not in hpe_restrictlong_nids and later_time <= t_f:
-                    hpe_restrictlong_nids[later_time] = hpe_restrictlong_nids[time]
-                    later_time += timedelta(hours=1)
-
-            # Assume entry is state the moment before changing reservation
-            for time in list(hpe_restrictlong_nids):
-                earlier_time = time - timedelta(hours=1)
-                while earlier_time not in hpe_restrictlong_nids and earlier_time >= t_i:
-                    hpe_restrictlong_nids[earlier_time] = hpe_restrictlong_nids[time]
-                    earlier_time -= timedelta(hours=1)
-
-            for _, hpe_restrictlong_nids_stream in hpe_restrictlong_nids_streams:
-                t_i, t_f = min(hpe_restrictlong_nids_stream), max(hpe_restrictlong_nids_stream)
-
-                for time in list(hpe_restrictlong_nids_stream):
-                    later_time = time + timedelta(hours=1)
-                    while later_time not in hpe_restrictlong_nids_stream and later_time <= t_f:
-                        hpe_restrictlong_nids_stream[later_time] = (
-                            hpe_restrictlong_nids_stream[time]
-                        )
-                        later_time += timedelta(hours=1)
-
-            hpe_restrictlong_nids = defaultdict(set)
-            for _, hpe_restrictlong_nids_stream in hpe_restrictlong_nids_streams:
-                for t, nids in hpe_restrictlong_nids_stream.items():
-                    hpe_restrictlong_nids[t].update(nids)
-
-        # ARCHER2 specific - didn't implement REPLACE_DOWN on reservations so
-        # just fill with nodes that don't go down at any point
-        if not hpe_restrictlong_sliding_res == '' and len(df_resv.loc[(df_resv.RESV_NAME == "shortqos")]):
-            shortqos_nids_to_replace = [
-                nid
-                for nid, data in sorted(nid_data.items())
-                    if (
-                        any(resv[2] == "shortqos" for resv in data["resv_schedule"]) and
-                        not data["down_schedule"]
-                    )
-            ]
-            never_down_nids = [
-                nid
-                for nid, data in sorted(nid_data.items())
-                    if not data["down_schedule"] and not data["resv_schedule"]
-            ]
-            for i_shortqos_nid, shortqos_nid in enumerate(shortqos_nids_to_replace):
-                found_nid = False
-
-                for never_down_nid in never_down_nids:
-                    if (
-                        nid_data[never_down_nid]["partitions"] ==
-                        nid_data[shortqos_nid]["partitions"]
-                    ):
-                        found_nid = True
-                        break
-
-                if not found_nid:
-                    continue
-
-                never_down_nids.remove(never_down_nid)
-
-                nid_data[never_down_nid]["resv_schedule"] = nid_data[shortqos_nid]["resv_schedule"]
-                nid_data[shortqos_nid]["resv_schedule"] = []
-            print_and_log(logger, 
-                "Replaced {} / {} shortqos nodes with nodes that never go down".format(
-                    i_shortqos_nid + 1, len(shortqos_nids_to_replace)
-                )
-            )
-        
-        return nid_data, hpe_restrictlong_nids

@@ -28,7 +28,7 @@ def make_reader(tmp_path, slurm_conf=SLURM_CONF, **dumps):
     sim_config = SimpleNamespace(
         slurm_conf=str(conf), node_events_dump=None, resv_dump_current=None,
         resv_dump_historic=None, job_dump=None, qos_dump=None,
-        impromptu_reservation_names=[], system="default",
+        impromptu_reservation_names=[],
     )
     for name, path in dumps.items():
         setattr(sim_config, name, str(path))
@@ -54,6 +54,44 @@ def test_nodes_and_partitions_from_slurm_conf(tmp_path):
         "n3": {"all", "mix"},
         "n4": {"all", "mix"},
     }
+
+
+def test_node_names_need_no_system_setting(tmp_path):
+    # #21: node names in slurm.conf are read as SLURM hostlists whatever the
+    # system. Names with several bracket groups (HPE Cray xnames) needed
+    # system: kestrel before; without it they raised NotImplementedError.
+    reader = make_reader(
+        tmp_path,
+        slurm_conf="NodeName=x[1-2]c0s[0,2]b0n0\nNodeName=gpu[01-02]\nPartitionName=p Nodes=ALL\n",
+    )
+    _, nid_partitions, _ = reader.get_node_and_partition_data_from_slurm_conf(["p"])
+    assert sorted(nid_partitions) == [
+        "gpu01", "gpu02", "x1c0s0b0n0", "x1c0s2b0n0", "x2c0s0b0n0", "x2c0s2b0n0",
+    ]
+
+
+def test_impromptu_reservations_match_names_or_patterns(tmp_path):
+    # #21: "repair" in a name no longer makes a reservation impromptu by
+    # itself; a site lists names or shell-style patterns in the config.
+    resv = tmp_path / "resv.csv"
+    resv.write_text(
+        "RESV_NAME|START_TIME|END_TIME|NODELIST\n"
+        + "".join(
+            f"{name}|2024-01-02T01:00:00|2024-01-02T02:00:00|n[1-2]\n"
+            for name in ("node-repair-1", "repair", "maint", "outage", "Outage")
+        )
+    )
+
+    def impromptu(names):
+        reader = make_reader(tmp_path, resv_dump_current=resv)
+        reader.impromptu_reservation_names = names
+        df_resv, _, _ = reader.get_reservations(
+            pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-03")
+        )
+        return sorted(df_resv.loc[df_resv.IMPROMPTU, "RESV_NAME"].unique())
+
+    assert impromptu([]) == []
+    assert impromptu(["*repair*", "outage"]) == ["node-repair-1", "outage", "repair"]
 
 
 def test_partition_max_times(tmp_path):

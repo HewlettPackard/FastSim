@@ -146,9 +146,8 @@ class Controller:
         """
 
         print_and_log(self.print_log, 'Initializing node and partition data.'.rjust(100,'.'))
-        nid_data, partition_data, valid_resv, resv_end_times, hpe_restrictlong = self.data_reader.get_nodes_partitions(
-            self.config.considered_partitions, self.config.hpe_restrictlong_sliding_reservations,
-            df_jobs.End.max(), self.config.nodes_down_in_blades, self.config.sim_start, self.config.sim_end
+        nid_data, partition_data, valid_resv, resv_end_times = self.data_reader.get_nodes_partitions(
+            self.config.considered_partitions, df_jobs.End.max(), self.config.sim_start, self.config.sim_end
         )
         """
         Get node and partition data
@@ -165,7 +164,6 @@ class Controller:
                "qos_name": the qos listed with the partition in slurm.conf (None if none). This is used for tracking qos-based resource limits.
                }
         valid_resv: a list of all valid reservation names
-        hpe_restrictlong: this is HPE specific
         """
 
         self.resv_end_times = resv_end_times
@@ -363,30 +361,6 @@ class Controller:
         jobs are allowed to run until completion on these nodes, but new jobs will not be able
         to run on these nodes while the reservation is active unless they are part of the reservation.
         """
-
-        # ====================== BEGIN ARCHER2-SPECIFIC CODE ====================== #
-        # ARCHER2 specific: sliding maintenance window
-        if self.config.hpe_restrictlong_sliding_reservations == "":
-            self.sliding_reservations = []
-        else:
-            nid_to_node = { node.nid : node for node in self.partitions.nodes }
-            self.sliding_reservations = [
-                [
-                    submitted, submitted, submitted + timedelta(hours=1),
-                    submitted + timedelta(hours=1, minutes=5),
-                    submitted + timedelta(days=365, hours=1, minutes=5),
-                    [ nid_to_node[nid] for nid in hpe_restrictlong[submitted] ],
-                    "HPE_RestrictLongJobs"
-                ]
-                for submitted in sorted(hpe_restrictlong)
-                    if submitted >= self.init_time - timedelta(hours=1)
-            ]
-            # self.sliding_reservations.sort(key=lambda res: res[0], reverse=True)
-            self.sliding_reservations.sort(
-                key=lambda res: (res[0], res[6], res[5][0].nid if res[5] else ""),
-                reverse=True
-            )
-        # ======================= END HPE-SPECIFIC CODE ======================= #
 
         # TODO Refactor
         # These are all backfilling parameters. Should put backfiller into its own class since
@@ -2013,9 +1987,6 @@ class Controller:
         if self.resv_update and self.bf_loop_active:
             self.bf_queue.clear()
 
-        # Handle HPE specific reservations
-        self.handle_hpe_specific_reservations()
-
         # If reservations change between bf yield intervals, 
         # the bf loop breaks (even with bf_continue)
         if self.resv_update and self.bf_loop_active:
@@ -2122,61 +2093,6 @@ class Controller:
 
 
 
-    def handle_hpe_specific_reservations(self):
-        # Destroy and spawn new sliding reservations
-        while self.sliding_reservations and self.sliding_reservations[-1][0] <= self.time:
-            _, submit, clear, start, end, nodes, name = self.sliding_reservations[-1]
-            for node in nodes:
-                if submit is not None: # At event where submitting a new resv block
-                    node.reservation_schedule.append((start, end, name))
-                    node.reservation_schedule.sort(key=lambda schedule: schedule[0], reverse=True)
-
-                    if node.down:
-                        continue
-
-                    self.resv_update = True
-
-                    self.partitions.remove_free_block(node)
-
-                    node.interval_times[-1] = node.reservation_schedule[-1][0]
-                    self.partitions.add_free_block(node)
-
-                # At event where clearing reservation that is about to start in anticipation of the
-                # next resv in the sliding resv
-                else: 
-                    for i_res_sched, res_sched in enumerate(node.reservation_schedule):
-                        if res_sched[2] != name:
-                            continue
-                        node.reservation_schedule.pop(i_res_sched)
-
-                        if node.down:
-                            break
-
-                        self.resv_update = True
-
-                        self.partitions.remove_free_block(node)
-
-                        if node.reservation_schedule:
-                            node.interval_times[-1] = node.reservation_schedule[-1][0]
-                        else:
-                            node.interval_times[-1] = datetime.datetime.max
-
-                        self.partitions.add_free_block(node)
-
-                        break
-
-            if submit is None: # Finished this resv step
-                self.sliding_reservations.pop()
-            else: # Created this resv step, need to clear it next
-                self.sliding_reservations[-1][0] = clear
-                self.sliding_reservations[-1][1] = None
-                # If clear is same time as next submit, want to clear first
-                self.sliding_reservations.sort(
-                    key=lambda sliding_res: (sliding_res[0], sliding_res[1] is not None),
-                    reverse=True
-                )
-
-    
     def log_simulation_step_power(self):
         """
         Appends the current simulation time (rounded to the nearest second) and the
@@ -2345,22 +2261,6 @@ class Controller:
             f"  |  [bold]Waiting on dependency:[/bold] {len(self.queue.waiting_dependency):,}"
         )
         console.print(Rule(style="dim"))
-
-        # Optional HPE section
-        if getattr(self, "sliding_reservations", False):
-            restrict = sum(
-                1 for n in self.partitions.nodes
-                if (n.reservation_schedule and "HPE_RestrictLongJobs" in [t[2] for t in n.reservation_schedule])
-            )
-            restrict_idle = sum(
-                1 for n in self.partitions.nodes
-                if (n.reservation_schedule and
-                    "HPE_RestrictLongJobs" in [t[2] for t in n.reservation_schedule] and
-                    not n.running_job and not n.down)
-            )
-            console.print(
-                f"NodesHPE_RestrictLongJobs = [bold]{restrict:,}[/] (Idle = [bold]{restrict_idle:,}[/])"
-            )
 
         # Log output (no log file without run logs)
         if self.run_logs:

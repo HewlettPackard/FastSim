@@ -90,6 +90,24 @@ def test_a_nested_reservation_returns_the_node_to_the_outer_one(tmp_path):
     assert results.loc["1", "start"] >= at("04:00:00")
 
 
+def test_a_qos_does_not_put_a_job_in_a_reservation(tmp_path):
+    # #21: an ARCHER2 rule put every job in QOS "short" without a
+    # reservation into reservation "shortqos". SLURM gives a job a
+    # reservation only when it asks for one, so the job runs on n2 (n1 is
+    # reserved) at its trace start.
+    job = row("1", "00:30:00", "00:30:00", "01:00:00").replace("|normal|", "|short|")
+    results = run_sim(
+        tmp_path,
+        "NodeName=n[1-2]\nPartitionName=p Nodes=ALL\n",
+        [job],
+        header=HEADER,
+        dumps={"resv_dump_current": reservations(("shortqos", "00:00:00", "04:00:00", "n1"))},
+    )
+    assert results.loc["1", "qos"] == "short"
+    assert results.loc["1", "reservation"] == ""
+    assert results.loc["1", "start"] == at("00:30:00")
+
+
 class QueuedJob:
     """A queued job for _prep_bf_q: only its ID and time limit matter."""
 

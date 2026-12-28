@@ -88,7 +88,7 @@ class MFPrioritySorter:
 
         self.fairtree = fairtree
 
-        # Relevant for HPE ARCHER2
+        # True when every considered partition has the same PriorityTier
         self.no_partition_priority_tiers = no_partition_priority_tiers
 
         self.site_factor = site_factor

@@ -22,8 +22,8 @@
 
 from datetime import date, datetime, timedelta
 
-import re # Needed for parsing node IDs
-import itertools # Needed for parsing node IDs
+import re # Needed for parsing hostlists
+import itertools # Needed for parsing hostlists
 
 import numpy as np
 import pandas as pd
@@ -141,116 +141,63 @@ def print_and_log(logger, message, sep: str | None = None, *, also_print: bool =
             pass
 
 
-def convert_nodelist_to_node_nums(nid_str, system="kestrel"):
+def _split_outside_brackets(text):
+    """Split on the commas that are not inside [...]."""
+    items, depth, start = [], 0, 0
+    for i, char in enumerate(text):
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+        elif char == "," and depth == 0:
+            items.append(text[start:i])
+            start = i + 1
+    items.append(text[start:])
+    return [item.strip() for item in items if item.strip()]
+
+
+def _expand_range_list(body, hostlist):
     """
-    Converts a string of Node IDs to a list of Node IDs. This is necessary
-    because the Node IDs are listed in the Slurm config file with numeric range specification,
-    and this must be parsed into a list of all Node IDs specified.
+    Expand the inside of one bracket group, e.g. "01-03,7", to its values.
+    As in SLURM's _parse_single_range (src/common/hostlist.c), each value is
+    zero-padded to the width of the range's lower bound: "01-03" gives 01,
+    02, 03 and "8-10" gives 8, 9, 10.
     """
-    if system == 'kestrel':
-        # Matching strings like: 
-        # x3112c[0]s[5,9,13,17,21,25]b[0]n[0]
-        # x[3100-3105,3110-3111,3113]c[0]s[5,9,13,17,21,25,29,33,37,41]b[0]n[0]
-        pattern = re.compile(r'x(\[[^\]]+\]|\d+)c(\[[^\]]+\]|\d+)s(\[[^\]]+\]|\d+)b(\[[^\]]+\]|\d+)n(\[[^\]]+\]|\d+)')
-
-        # Returns a list of 4-tuples: [(x part, c part, b part, n part), ... ,(x part, c part, b part, n part)]
-        # e.g.: for this nid = 'x[3100-3105,3110-3111,3113]c[0]s[5,9,13,17,21,25,29,33,37,41]b[0]n[0],x3112c[0]s[5,9,13,17,21,25]b[0]n[0]'
-        # We get:
-        #    ('[3100-3105,3110-3111,3113]', '[0]', '[5,9,13,17,21,25,29,33,37,41]', '[0]', '[0]')
-        #    ('3112', '[0]', '[5,9,13,17,21,25]', '[0]', '[0]')
-        matches = pattern.findall(nid_str)
-
-        all_node_ids = []
-
-        for match in matches:
-            expanded_parts = list()
-
-            # Expand the part if necessary to get all possible numeric values for the part
-            # e.g. [3100-3105,3110-3111,3113] expands to 3100, 3101, 3102, 3103, 3104, 3105, 3110, 3111, 3113
-            for part in match:
-                if '[' in part:
-                    expanded_part = expand_ranges(part.strip('[]'))
-                else:
-                    expanded_part = [int(part)]
-                expanded_parts.append(expanded_part)
-
-            # Get all combinations of all parts to get a list of all Node IDs defined by this match
-            for x, c, s, b, n in itertools.product(*expanded_parts):
-                node_id = f'x{x}c{c}s{s}b{b}n{n}'
-                all_node_ids.append(node_id)
-
-        # Return the entire list of all Node IDs for all matches
-        return all_node_ids
-    else:
-        if nid_str == "dummy":
-            return -1
-        node_nums = []
-        
-        entry_slice_points = [-1]
-        in_brackets = False
-
-        for i_char, char in enumerate(nid_str):
-            if char == "[":#]
-                in_brackets = True
-            elif char == "]":
-                in_brackets = False
-            elif not in_brackets and char == ",":
-                entry_slice_points.append(i_char)
-
-        entry_slice_points.append(None)
-
-        for slice_l, slice_r in zip(entry_slice_points[:-1], entry_slice_points[1:]):
-            nid_str_entry = nid_str[slice_l+1:slice_r]
-            
-            # name001
-            if "[" not in nid_str_entry:#]
-                node_nums.append(nid_str_entry)
-                continue
-
-            if nid_str_entry.count("[") >= 2:#]
-                raise NotImplementedError(
-                    "Mulitple numeric ranges like {} not implemented".format(nid_str)
-                )
-
-            # name00[1-4,10,12,13-20]
-            nid_prefix = nid_str_entry.split("[")[0]#]
-            nid_suffix_str = nid_str_entry.strip("]").split("[")[1]#]
-
-            for nid_suffix_entry in nid_suffix_str.split(","):
-                if "-" not in nid_suffix_entry:
-                    node_nums.append(nid_prefix + nid_suffix_entry)
-                    continue
-
-                nid_suffix_range = nid_suffix_entry.split("-")
-                digits = len(nid_suffix_range[0]) if nid_suffix_range[0].startswith("0") else None
-
-                for node_num in range(int(nid_suffix_range[0]), int(nid_suffix_range[1]) + 1):
-                    node_num = str(node_num)
-
-                    if digits is not None:
-                        while len(node_num) < digits:
-                            node_num = "0" + node_num
-
-                    node_nums.append(nid_prefix + node_num)
-        return node_nums
+    values = []
+    for part in body.split(","):
+        lo, _, hi = part.strip().partition("-")
+        if not lo.isdigit() or (hi and not hi.isdigit()) or (hi and int(hi) < int(lo)):
+            raise ValueError(f"Invalid range '{part}' in hostlist '{hostlist}'")
+        width = len(lo)
+        values.extend(f"{n:0{width}d}" for n in range(int(lo), int(hi or lo) + 1))
+    return values
 
 
-def expand_ranges(s):
+def expand_hostlist(hostlist):
     """
-    Expands a range of numeric values into a list of numeric values
-    defined by the range.
-    
-    Example input: 3100-3105
-    Example output: [3100, 3101, 3102, 3103, 3104, 3105]
+    Expand a SLURM hostlist to the list of node names it names, as SLURM's
+    hostlist parser does: comma-separated items, each a name with any number
+    of [...] range groups, e.g. "n[01-03],r[1-2]n[0,2]".
+
+    A name with several groups is expanded with its leftmost group varying
+    slowest, as the parser this replaced did. SLURM varies the rightmost
+    prefix group slowest; the order affects nothing while the simulator
+    orders nodes by name (see dev/ note for #21).
     """
-    parts = []
-    for part in s.split(','):
-        if '-' in part:
-            start, end = map(int, part.split('-'))
-            parts.extend(range(start, end + 1))
-        else:
-            parts.append(int(part))
-    return parts
+    names = []
+    for item in _split_outside_brackets(hostlist):
+        # "x[1-2]c0s[5,9]" -> "x", "[1-2]", "c0s", "[5,9]"
+        pieces = [piece for piece in re.split(r"(\[[^\[\]]*\])", item) if piece]
+        choices = []
+        for piece in pieces:
+            if piece.startswith("["):
+                choices.append(_expand_range_list(piece[1:-1], hostlist))
+            elif "[" in piece or "]" in piece:
+                raise ValueError(f"Unbalanced brackets in hostlist '{hostlist}'")
+            else:
+                choices.append([piece])
+        names.extend("".join(combo) for combo in itertools.product(*choices))
+    return names
 
 
 # Options of salloc, sbatch and srun that never take their argument as a
