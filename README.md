@@ -58,7 +58,7 @@ Some notable behaviors are not implemented (or only partially approximated):
 - OR (`?`) dependencies on a job array (the run stops with `NotImplementedError`)
 - `afterok`/`afternotok` dependencies are treated as `afterany`, and `+time` offsets are ignored
 - Jobs still waiting when the run ends (on a dependency, a reservation or a QOS submit hold) and jobs rejected at submit are not in the results; the run log ends with a warning that counts them
-- Built-in priority factors are recomputed when a queue is sorted, not once per `PriorityCalcPeriod` as in SLURM (site factors do follow `PriorityCalcPeriod`)
+- Built-in priority factors are recomputed when a queue is sorted, not once per `PriorityCalcPeriod` as in SLURM (site factors do follow `PriorityCalcPeriod`; #55)
 - Many SLURM flags/edge-case reservation behaviors
 
 FastSim aims to be “right enough” for aggregate scheduling research on a given system/workload once calibrated, not a drop-in replacement for SLURM.

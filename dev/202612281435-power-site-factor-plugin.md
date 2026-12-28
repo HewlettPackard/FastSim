@@ -181,8 +181,8 @@ slurm.conf doesn't set it). So the time-of-day zones take effect in
 Not changed here: FastSim still recomputes the **built-in** factors (age,
 fairshare, ...) at sort time, and sorts only when a queue changes (Q6).
 SLURM recomputes all factors once per `PriorityCalcPeriod`. It extends Q6,
-a deferred divergence with no issue yet. The README's limitations now list
-it.
+which was a deferred divergence with no issue; both are now #55. The
+README's limitations list it.
 
 **How large the gap is.** The maintainer asked in review why priority isn't
 simply recomputed only when needed. In effect, that is what SLURM's cadence
@@ -203,8 +203,9 @@ factor is recomputed for every job at every sort. A comment in
 `priority_sorters.py` puts the size factor alone at 11% of run time.
 
 Since the order changes slightly, that's not a tier-1 speed-up (#24). It
-would be a small tier-2 PR measured against the baseline. Whether to open
-an issue is the maintainer's call.
+is a small tier-2 PR measured against the baseline. **Decision in review:**
+follow SLURM, since it is both more faithful and more efficient. Opened as
+#55.
 
 ## Weight scale and the site's slurm.conf
 
