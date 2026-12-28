@@ -433,7 +433,7 @@ class SlurmDataReader:
         """
         nid_data = {}
 
-        # nid_partitions is a defaultdict where the keys are Node IDs (e.g. 'x3000c0s29b0n0') 
+        # nid_partitions is a defaultdict where the keys are Node IDs (e.g. 'n0001') 
         # and the values are sets of partition names (e.g. {'standard', 'short', 'long'}). 
         # It is built in get_node_and_partition_data_from_slurm_conf (see above)
         # It should contain all Node IDs for all considered partitions (see sim configuration file)
