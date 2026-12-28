@@ -13,7 +13,6 @@
 job_dump: "slurm_dump/sacct_jobs.csv"
 slurm_conf: "slurm_dump/slurm.conf"
 
-system: "default" # node-naming convention (e.g. default, kestrel)
 considered_partitions: ["standard"]
 
 sim_start: '2025-01-01T00:00:00'
