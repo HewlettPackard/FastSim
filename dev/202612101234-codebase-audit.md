@@ -1137,6 +1137,12 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     `submitted_relevant`/`finished_relevant` (part of Q11, #23) were
     removed with the restructure. Q17 (zero association limits in the dump
     drop trace jobs; not on Kestrel) was raised in review: issue #52.
+  - #19's note (`dev/202612281326-reservation-latent-fixes.md`): C2, B4
+    and DR6 fixed. C2's overlaps come from several reservation segments
+    falling due in one sim step; the small cases show late releases, not
+    the crash. DR6 has no effect until R6b (#49) lands. Not changed: a
+    segment that starts and ends between two steps still holds its node
+    for one step (with #40).
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

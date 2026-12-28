@@ -54,6 +54,32 @@ def option_value(value):
     return value if isinstance(value, str) else None
 
 
+def read_supplementary_reservations(path):
+    """
+    Read a supplementary reservations file (columns job_id, reservation and,
+    optionally, array_pos; '|'-separated) into {JobID: reservation}.
+
+    The JobID is built the way sacct prints it: "<job_id>" for a plain job,
+    "<job_id>_<array_pos>" for an array task (#19, DR6). If a JobID appears
+    more than once, the first row is used.
+    """
+    df = pd.read_csv(path, delimiter='|', na_filter=False, dtype=str)
+
+    def task_suffix(array_pos):
+        array_pos = array_pos.strip()
+        if array_pos in ("", "None", "nan"):
+            return ""
+        return f"_{int(float(array_pos))}"  # e.g. "3.0" -> "_3"
+
+    task = df.array_pos.map(task_suffix) if "array_pos" in df.columns else ""
+    job_ids = df.job_id.str.strip() + task
+    duplicated = job_ids.duplicated()
+    if duplicated.any():
+        print_and_log(logger, f"{int(duplicated.sum())} duplicate JobIDs in the supplementary "
+                              "reservations file; using the first row of each")
+    return dict(zip(job_ids[~duplicated], df.reservation[~duplicated]))
+
+
 class SlurmDataReader:
     """
     Read data from the csv files in the slurm_dump directory.
@@ -874,14 +900,13 @@ class SlurmDataReader:
         # TODO:  This should be done for all of the above {}Arg columns.
         if supplementary_resv:
             print_and_log(logger, 'Getting reservations from supplemental dataset.')
-            
-            df_reservations = pd.read_csv(supplementary_resv, 
-                                                delimiter='|', na_filter=False).rename(columns={'job_id': 'JobID'})
-            df_reservations['JobID'] = df_reservations['JobID'].astype(str)
-            df_jobs = pd.merge(df_jobs, 
-                            df_reservations[['JobID', 'reservation']], 
-                            how='left', on='JobID')
-            
+
+            # Look each job up by its JobID as text: read_csv gives a mix of
+            # int and str JobIDs, which a merge on the raw column can't match
+            # (#19, DR6). Rows not found get NaN, as the left merge gave.
+            supplementary = read_supplementary_reservations(supplementary_resv)
+            df_jobs["reservation"] = df_jobs.JobID.map(lambda job_id: supplementary.get(str(job_id)))
+
             # Fill in any missing reservations
             # Known issue (R6b, #49): under pandas 3 a missing
             # ReservationArg is NaN, which is truthy, so the supplementary

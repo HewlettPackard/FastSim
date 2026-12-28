@@ -38,7 +38,8 @@ from interactive_shell import InteractiveShell
 import traceback
 import logging
 
-import bisect
+import heapq
+import itertools
 
 from aux_funcs import print_and_log, mark_skip, job_history_to_df
 
@@ -330,8 +331,12 @@ class Controller:
         
         self.reserved_nodes = []
         """
-        This is the list of Nodes that are currently reserved.
+        A heap of (unreserved_time, nid, seq, node): when each reserved node's
+        reservation ends. An entry is stale once the node's reservation has
+        changed (node.unreserved_time no longer matches); stale entries are
+        skipped when popped (#19, C2).
         """
+        self._reserved_seq = itertools.count()
         
         self.nodes_that_will_be_reserved = sorted(
             [ node for node in self.partitions.nodes if node.reservation_schedule ],
@@ -1417,20 +1422,17 @@ class Controller:
         # we are actually backfilling. This is more likely to flick to true as the backfill
         # schedule fills up and jobs are processed from the queue. I think this is saving time but
         # the amount saved will depend on the workload and typical requested times.
-        # Adding this exception handling because we are getting a KeyError where resv is not in bf_max_reqtime -KM
-        try: 
-            self.bf_done = {
-                resv : (
-                    next(iter(job_ordered_reqtimes.values())) > self.bf_max_reqtime[resv]
-                    if job_ordered_reqtimes
-                    else True
-                )
-                for resv, job_ordered_reqtimes in self.bf_job_ordered_reqtimes.items()
-            }
-        except KeyError:
-            for resv, job_ordered_reqtimes in self.bf_job_ordered_reqtimes.items():
-                if resv not in self.bf_max_reqtime.keys():
-                    logging.info(f'Error: resv {resv} not in bf_max_reqtime.')
+        # A reservation with no free blocks has no entry in bf_max_reqtime: no job in it
+        # can be backfilled, so it counts as done. (A KeyError handler here used to only
+        # log, leaving bf_done from the previous cycle, or unset; #19, B4.)
+        self.bf_done = {
+            resv : (
+                next(iter(job_ordered_reqtimes.values())) > self.bf_max_reqtime[resv]
+                if job_ordered_reqtimes and resv in self.bf_max_reqtime
+                else True
+            )
+            for resv, job_ordered_reqtimes in self.bf_job_ordered_reqtimes.items()
+        }
 
     def _backfill(self, n_try):
         """
@@ -2017,21 +2019,14 @@ class Controller:
 
     # Unreserve nodes whose end-time has passed
     def _process_unreservations(self):
-        while self.reserved_nodes:
-            node = self.reserved_nodes[-1]
+        # The heap gives the earliest end first, then the lowest nid
+        while self.reserved_nodes and self.reserved_nodes[0][0] <= self.time:
+            end, _, _, node = heapq.heappop(self.reserved_nodes)
 
-            # Edge-case: “open-ended” reservation marker: just drop it
-            if node.unreserved_time is None:
-                logging.info("Popping unreserved node %s", node.nid)
-                self.reserved_nodes.pop()
+            # Stale entry: the node's reservation was replaced or split after
+            # this entry was pushed, or it has already been unreserved
+            if node.unreserved_time != end:
                 continue
-
-            # Not yet time to unreserve: stop scanning (list is reverse-sorted)
-            if node.unreserved_time > self.time:
-                break
-
-            # We will unreserve this node now
-            self.reserved_nodes.pop()
 
             if node.down:
                 node.set_unreserved()
@@ -2057,23 +2052,17 @@ class Controller:
         while queue and getattr(queue[-1], sched_attr)[-1][0] <= self.time:
             node = queue[-1] # peek (queue is reverse-sorted)
             schedule = getattr(node, sched_attr).pop() # (start, end, name)
-            append_now = True
 
             if node.down: # overlapping reservation on a DOWN node
-                append_now = self._handle_overlap(node, schedule, sched_attr)
+                self._handle_overlap(node, schedule, sched_attr)
                 self._update_or_pop_queue(queue, node, sched_attr, key)
                 node.set_reserved(schedule[2], schedule[1])
-                if append_now:
-                    # self._sorted_append(self.reserved_nodes, node,
-                    #                     key=lambda n: n.unreserved_time)
-                    self._sorted_append(self.reserved_nodes, node, 
-                                        key=lambda n: (n.unreserved_time, n.nid))
-
+                self._push_reserved(node)
                 continue
 
             # Normal reservation path 
             self.partitions.remove_free_block(node)
-            append_now = self._handle_overlap(node, schedule, sched_attr)
+            self._handle_overlap(node, schedule, sched_attr)
             self._update_or_pop_queue(queue, node, sched_attr, key)
 
             node.set_reserved(schedule[2], schedule[1])
@@ -2083,29 +2072,41 @@ class Controller:
             node.interval_times[-1] = node.unreserved_time
 
             self.partitions.add_free_block(node)
-            if append_now:
-                # self._sorted_append(self.reserved_nodes, node,
-                #                     key=lambda n: n.unreserved_time)
-                self._sorted_append(self.reserved_nodes, node, 
-                                    key=lambda n: (n.unreserved_time, n.nid))
-
+            self._push_reserved(node)
 
             self.resv_update = True
+
+    def _push_reserved(self, node):
+        """
+        Record when node's (new) reservation ends. Any earlier entry for this
+        node goes stale (see reserved_nodes).
+        """
+        heapq.heappush(
+            self.reserved_nodes, (node.unreserved_time, node.nid, next(self._reserved_seq), node)
+        )
 
     # Overlapping reservation logic factored out
     def _handle_overlap(self, node, schedule, sched_attr):
         """
-        Returns False if the caller should *not* append the node to reserved_nodes
-        because it was already there (i.e. overlapping reservation).
+        A reservation is starting on node. If the node is still reserved, the
+        new reservation takes it over (#19, C2):
+        - if the new one ends first (nested), the node goes back to the current
+          reservation when it ends: the rest of the current reservation is put
+          back on the node's schedule;
+        - otherwise the current reservation is simply replaced.
+        The caller then reserves the node for the new reservation.
+
+        Arguments:
+        - node: the node the reservation starts on
+        - schedule: the starting reservation, (start, end, name)
+        - sched_attr: the node's schedule the reservation came from
         """
-        if node in self.reserved_nodes and schedule[1] < node.unreserved_time:
+        if node.unreserved_time is not None and schedule[1] < node.unreserved_time:
             getattr(node, sched_attr).append(
                 (schedule[1], node.unreserved_time, node.reservation)
             )
             getattr(node, sched_attr).sort(key=lambda s: s[0], reverse=True)
-            logging.info("Node %s in reserved_nodes – split overlap", node.nid)
-            return False
-        return True
+            logging.info("Node %s still reserved – split overlap", node.nid)
 
     # Manage upcoming-reservation queue after pop
     def _update_or_pop_queue(self, queue, node, sched_attr, key):
@@ -2113,14 +2114,6 @@ class Controller:
             queue.pop() # no more upcoming reservations
         else:
             queue.sort(key=key, reverse=True)
-
-    # Sorted append without full list.sort
-    @staticmethod
-    def _sorted_append(lst, item, *, key):
-        keys = [key(x) for x in lst]
-        # bisect maintains ascending order; list is stored descending
-        idx  = len(keys) - bisect.bisect_left(list(reversed(keys)), key(item))
-        lst.insert(idx, item)
 
 
 
