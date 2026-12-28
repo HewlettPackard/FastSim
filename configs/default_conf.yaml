@@ -60,5 +60,18 @@ sim_end: '2025-02-01T00:00:00'
 # Default power-per-node
 Pdefault: 600
 
+# Optional site-factor plug-in (SLURM's PrioritySiteFactorPlugin): a Python
+# file, relative to the repo root or absolute, whose value is added to each
+# job's priority without a weight. Its parameters are its own; see the
+# plug-in's docstring and the README. Unset: no site factor.
+# PrioritySiteFactorPlugin: plugins/power_site_factor.py
+# PrioritySiteFactorParameters:
+#   max_points: 764730000   # e.g. the sum of the PriorityWeight* values, so it dominates
+#   p_min: 0
+#   p_max: 800
+#   alpha: 2
+#   boost_start: 5
+#   boost_end: 15
+
 # How many steps elapsed between saving intermediate results
 save_interval_steps: 50000

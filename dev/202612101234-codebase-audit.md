@@ -993,7 +993,10 @@ keeps the engine fixes' deltas comparable with the audit's numbers.
 - **No action (match SLURM or not a defect):** B2, B7, ND4, PT4, DR2,
   RS4. DR5 is covered by ND3 in #42.
 - **Deferred divergences.** No issue unless the maintainer wants one:
-  - Q6, stale sort between length changes (small);
+  - Q6, stale sort between length changes (small). #20 found that SLURM
+    recomputes every factor once per `PriorityCalcPeriod`, and schedulers
+    sort by the stored priority, so the faithful fix is that cadence for
+    all factors. Opened as #55 (2026-12-28), with Q6 folded in;
   - Q7 moved to #46 after the #15 review (2026-12-11): SLURM resolves each
     limit separately along partition QOS → job QOS → associations, so a
     job-QOS limit the partition QOS doesn't set is ignored by the sim;
@@ -1143,6 +1146,13 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     the crash. DR6 has no effect until R6b (#49) lands. Not changed: a
     segment that starts and ends between two steps still holds its node
     for one step (with #40).
+  - #20's note (`dev/202612281435-power-site-factor-plugin.md`): C3. The
+    power factor is a SLURM-style site-factor plug-in
+    (`PrioritySiteFactorPlugin`, set at submit, updated once per
+    `PriorityCalcPeriod`, unweighted) in `plugins/power_site_factor.py`;
+    the renewable-energy variant is removed. Power baseline added. Found:
+    SLURM recomputes all priority factors once per `PriorityCalcPeriod`,
+    while the sim does at sort time. This extends Q6; both are #55.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

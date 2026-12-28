@@ -19,3 +19,4 @@ __pycache__
 *.pkl
 *.zip
 configs/kestrel_baseline_conf.yaml
+configs/kestrel_power_baseline_conf.yaml
