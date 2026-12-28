@@ -9,8 +9,12 @@ SLURM_CONF = "NodeName=n[1-4]\nPartitionName=p Nodes=ALL\n"
 
 
 def write_inputs(tmp_path, jobs, slurm_conf=SLURM_CONF, qos_dump=None, header=JOB_HEADER,
-                 assocs_dump=None):
-    """Write a job trace, slurm.conf and config under tmp_path; return the config path."""
+                 assocs_dump=None, dumps=None):
+    """
+    Write a job trace, slurm.conf and config under tmp_path; return the config path.
+
+    dumps maps other config keys (e.g. resv_dump_current) to file contents.
+    """
     (tmp_path / "slurm.conf").write_text(slurm_conf)
     (tmp_path / "jobs.csv").write_text("\n".join([header, *jobs]) + "\n")
     yaml = (
@@ -26,14 +30,18 @@ def write_inputs(tmp_path, jobs, slurm_conf=SLURM_CONF, qos_dump=None, header=JO
     if assocs_dump:
         (tmp_path / "assocs.csv").write_text(assocs_dump)
         yaml += f'assocs_dump: "{tmp_path}/assocs.csv"\n'
+    for key, content in (dumps or {}).items():
+        (tmp_path / f"{key}.csv").write_text(content)
+        yaml += f'{key}: "{tmp_path}/{key}.csv"\n'
     (tmp_path / "sim.yaml").write_text(yaml)
     return str(tmp_path / "sim.yaml")
 
 
-def run_sim(tmp_path, slurm_conf, jobs, qos_dump=None, header=JOB_HEADER, assocs_dump=None):
+def run_sim(tmp_path, slurm_conf, jobs, qos_dump=None, header=JOB_HEADER, assocs_dump=None,
+            dumps=None):
     """Run the simulator on synthetic inputs; return the results DataFrame."""
     config = write_inputs(tmp_path, jobs, slurm_conf=slurm_conf, qos_dump=qos_dump,
-                          header=header, assocs_dump=assocs_dump)
+                          header=header, assocs_dump=assocs_dump, dumps=dumps)
     output = tmp_path / "results.pkl"
     controller = Controller(config, str(output), run_logs=setup_run_logs(output))
     controller.run_sim()
