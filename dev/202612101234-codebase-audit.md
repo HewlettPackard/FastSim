@@ -924,7 +924,7 @@ Tier 1 (schedule byte-identical):
 | #21 | Remove system-specific code from `scheduler/` | S-list (except rack, #37, and the 256 literal, #32), C4, `configs/hpe_configs/` | none (Kestrel config gains the moved settings) | #15 (rule) | decided: remove HPE modes |
 | #22 | Dump scripts and data policy | SC1, SC2, DR3 (dump side), D-list, hard-coded dates, site path | none (scripts) | — | decided: clean up going forward, no history rewrite |
 | #23 | Hygiene and docs drift | L5, RS3, I2, I3, Q11 (rest), F6, PT3, DR7, CF4, IS1, main-loop `min()` fold, `_print_stats` hour-of-day | none | — | — |
-| #24 | Behaviour-preserving speed-ups | main-loop bookkeeping, per-step I/O, P3, B9, Q12, MS3, F7, PT2, DR10, PL2, RS2; B8 after #34 | none | B8 after #34 | — |
+| #24 | Behaviour-preserving speed-ups | main-loop bookkeeping, per-step I/O, P3, B9, Q12, MS3, F7, PT2, DR10, PL2, RS2 (B8 moved to #34, 2026-12-29) | none | — | — |
 | #25 | Record node swaps in the output; keep the original submit for held jobs | OUT1, Q8 | new output column; `submit` for held jobs (none in baseline) | — | schema (design comment) |
 | #26 | Post-processing metrics | PP1, PP2, PP3, M1, Q8′ | post-processed metrics only | #25 (Q8) | report initial-state jobs separately; window-truncated metrics (with #29) |
 
@@ -939,7 +939,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 | #31 | Fair Tree ties | R4 (bug), F4, F5 | not measured (R4 likely large) | — | F4 is a divergence |
 | #32 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | not measured | — | decided: SLURM whole-cluster formula |
 | #33 | Equal-priority tie order | P1, P4, P2 (optional) | P1 inversions measured (3a.5) | — | — |
-| #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3 | B1 counts (3a.2); B3 not measured | — | B3 is a divergence |
+| #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3; then B8 (performance, byte-identical; moved from #24) | B1 counts (3a.2); B3 not measured | — | B3 is a divergence |
 | #35 | When scheduling passes run | L2, L3, L1 | not measured | #15 (config) | — |
 | #36 | SchedulerParameters limits not modelled | L4 | — (feature) | #35 | priority vs other work |
 | #37 | Make the same-rack wait configurable | MS1 (decided), PT1, MS2, wait clock (4.5, DR11) | `max_switch_wait: 0` measured (3a.1) | — | decided: default `all`; revisit after #38 |
@@ -1180,6 +1180,19 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     power is 0 without predictions and NaN once a job without one starts)
     led to #60 (tier 1, output-schema): predictions move from the core into
     the power plug-in's parameters, which removes the code I4 is in.
+    #60's place: tier 1, after #26 (agreed 2026-12-29), since #26 is the
+    post-processing work that predicted power over time moves into.
+  - #24's note (`dev/202612291244-behaviour-preserving-speed-ups.md`): the
+    main-loop bookkeeping, P3, B9, Q12, F7, PT2, DR10, PL2 and RS2 done,
+    each byte-identical on both baselines (results and run logs). A 3-day
+    run is about 16% faster (no plug-in 248 → 207 s, power plug-in 240 →
+    202 s, medians of three). Measured and not changed: per-step I/O (about
+    2%; the flushes keep the logs crash-safe and tail-able), MS3 (its
+    removals are negligible), DR4's upper bound (events after `sim_end`
+    still act on jobs running past it). B8 moved to #34, after its other
+    PRs, since it restructures the same code (2026-12-29). New: the
+    dependency re-test every step (4.2% of the profile) is #62 (tier 1,
+    after #24).
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
