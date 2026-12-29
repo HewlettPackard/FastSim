@@ -90,11 +90,18 @@ class Partitions:
         The set of all nodes in the cluster
         """
 
+        self.free_node_count = 0
+        """
+        How many nodes are free (Node.free). Each node keeps it up to date
+        when its free flag changes, so the per-step status line and sreport
+        log don't walk every node (#24).
+        """
+
         for nid, data in sorted(nid_data.items(), key=lambda kv: kv[0]):
             # Create a Node object from the node data.
             node = Node(
                 nid, data["weight"], data["down_schedule"], data["resv_schedule"], 
-                data["impromptu_resv_schedule"]
+                data["impromptu_resv_schedule"], owner=self
                 )
             for p_name in sorted(data["partitions"]):
                 # Add this Node object to the partitions it is available to.
@@ -204,7 +211,15 @@ class Partition:
 
 
 class Node:
-    def __init__(self, nid, weight, down_schedule, reservation_schedule, impromptu_reservation_schedule):
+    def __init__(self, nid, weight, down_schedule, reservation_schedule, impromptu_reservation_schedule,
+                 owner=None):
+        self.owner = owner
+        """
+        The Partitions this node belongs to, whose free_node_count it keeps
+        up to date (None for a node on its own)
+        """
+
+        self._free = False
         self.nid = nid
         """
         This is the node ID
@@ -226,9 +241,6 @@ class Node:
         """
 
         self.free = True
-        """
-        Boolean declaring if this node is available
-        """
 
         self.running_job = None
         """
@@ -299,6 +311,19 @@ class Node:
             datetime.datetime.max if not reservation_schedule else reservation_schedule[-1][0]
         ]
 
+
+    @property
+    def free(self):
+        """
+        Boolean declaring if this node is available
+        """
+        return self._free
+
+    @free.setter
+    def free(self, value):
+        if value != self._free and self.owner is not None:
+            self.owner.free_node_count += 1 if value else -1
+        self._free = value
 
     def __hash__(self):
         return self._stable_hash

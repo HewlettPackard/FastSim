@@ -726,17 +726,21 @@ class Controller:
                 stopped_early = True
                 break
 
+            # Planned nodes are those the backfill scheduler holds for a later
+            # start that are still free; idle nodes are the other free nodes.
+            # Count them, rather than build the idle set over every node each
+            # step (#24).
             self.planned_nodes = set(node for node in self.planned_nodes if node.free)
-            self.idle_nodes = set(node for node in self.partitions.nodes if node.free and node not in self.planned_nodes)
+            idle_nodes = self.partitions.free_node_count - len(self.planned_nodes)
 
             print((f"Running Nodes: {self.running_nodes:4d} " +
                    f"Down Nodes: {len(self.down_nodes):4d} " +
                    f"Planned Nodes: {len(self.planned_nodes):4d} " +
-                   f"Idle Nodes: {len(self.idle_nodes):4d} " +
+                   f"Idle Nodes: {idle_nodes:4d} " +
                    f"Step: {self.step_cnt} " +
                    f"Time: {self.time.strftime('%Y-%m-%d %H:%M:%S')} "), end='\r')
             
-            self.sreport_log.info(f"{self.time},{self.running_nodes},{len(self.down_nodes)},{len(self.planned_nodes)},{len(self.idle_nodes)}")
+            self.sreport_log.info(f"{self.time},{self.running_nodes},{len(self.down_nodes)},{len(self.planned_nodes)},{idle_nodes}")
 
             # Checkpoint every interval (only when there is a results path)
             if self.results_filepath and self.step_cnt % self.config.save_interval_steps == 0:
