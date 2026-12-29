@@ -1,6 +1,12 @@
 """Tests for the behaviour-preserving speed-ups (#24)."""
+import datetime
+import itertools
+import random
+from types import SimpleNamespace
+
 from controller import Controller
 from logging_setup import setup_run_logs
+from priority_sorters import MFPrioritySorter
 from sim_inputs import write_inputs
 
 DAY = "2024-01-02T"
@@ -80,3 +86,58 @@ def test_sreport_idle_nodes_are_the_free_nodes_not_planned(tmp_path):
     lines = (tmp_path / "logs" / "sreport_results.log").read_text().splitlines()
     assert lines[0].endswith(",idle_nodes")
     assert [int(line.rsplit(",", 1)[1]) for line in lines[1:]] == expected
+
+
+# P3: the sort key computes the priority terms inline, with the fairshare
+# term once per association. It must give exactly what the factor functions
+# give, for every set of enabled factors.
+NOW = datetime.datetime(2024, 1, 10)
+
+
+def reference_key(sorter, job):
+    """The key sort() used before #24."""
+    priority = sum([factor(job) for factor in sorter.priority_factors])
+    if sorter.no_partition_priority_tiers:
+        return (priority, sorter.time - job.submit, job.uniq_id)
+    return (sorter._partition_priority_tier(job), priority, sorter.time - job.submit, job.uniq_id)
+
+
+def fake_jobs(n, seed):
+    rng = random.Random(seed)
+    assocs = {f"a{i}": SimpleNamespace(fairshare_factor=rng.random()) for i in range(7)}
+    partitions = [SimpleNamespace(priority_weight=rng.random(), priority_tier=rng.randint(1, 2))
+                  for _ in range(3)]
+    qos = [SimpleNamespace(priority=rng.choice([0, 0.5, rng.random()])) for _ in range(3)]
+    jobs = []
+    for i in range(n):
+        waited = datetime.timedelta(seconds=rng.choice([0, 30, rng.randint(0, 20 * 86400)]))
+        jobs.append(SimpleNamespace(
+            nodes=rng.choice([1, 2, 255, 256, 600]), assoc=rng.choice(sorted(assocs)),
+            partition=rng.choice(partitions), qos=rng.choice(qos),
+            launch_time=NOW - waited, submit=NOW - waited - datetime.timedelta(seconds=rng.randint(0, 99)),
+            uniq_id=i, site_factor=rng.choice([0, 7, 1234567, rng.random()]),
+        ))
+    return SimpleNamespace(assocs=assocs), jobs
+
+
+def test_sort_key_is_bit_for_bit_the_factor_functions():
+    for enabled in itertools.product([0, 1], repeat=6):
+        for tiers in (True, False):
+            size, age, fairshare, partition, qos, site = enabled
+            fairtree, jobs = fake_jobs(300, seed=sum(enabled) + 10 * tiers)
+            sorter = MFPrioritySorter(
+                NOW, size * 5000, age * 1000, fairshare * 20000, datetime.timedelta(days=14),
+                partition * 3000, qos * 10000, no_partition_priority_tiers=not tiers,
+                fairtree=fairtree, total_nodes=2000,
+                site_factor=SimpleNamespace() if site else None,
+            )
+            sorter.time = NOW
+            key = sorter._sort_key()
+            for job in jobs:
+                new, old = key(job), reference_key(sorter, job)
+                assert new == old, (enabled, tiers)
+                assert repr(new) == repr(old), (enabled, tiers)  # same types too
+
+            queue = list(reversed(jobs))
+            sorter.sort(queue, NOW)
+            assert queue == sorted(jobs, key=lambda job: reference_key(sorter, job))
