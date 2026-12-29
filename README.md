@@ -83,7 +83,7 @@ FastSim aims to be “right enough” for aggregate scheduling research on a giv
   - `aux_funcs.py` — parsing utilities (nodelists, submit lines, etc.)
 - `plugins/` — site-factor plug-ins (`power_site_factor.py`: power-aware priority)
 - `configs/` — example YAML configs
-- `scripts/` — scripts to dump SLURM data (`slurm_dump.sh`, `slurm_dump_anon.sh`)
+- `scripts/` — scripts to dump SLURM data and anonymise it (`slurm_dump.sh`, `slurm_dump_anon.sh`, `anonymise_dump.py`)
 - `tests/` — pytest suite (synthetic inputs; `python -m pytest`)
 - `docs/` — paper PDF + diagram
 - `LICENSE`, `DCO`
@@ -125,6 +125,7 @@ used when provided and synthesized (or treated as empty) when not:
 | `qos_dump` | QOS synthesized for all names referenced by the trace and slurm.conf, with equal priority and no limits. |
 | `node_events_dump` | No node down/drain events simulated. |
 | `resv_dump_current` / `resv_dump_historic` | Each independently optional. Absent reservations are ignored; jobs that requested them run as normal jobs (marked `ignore_in_eval`). |
+| `dump_time` | Node events still open when the dumps were taken (`TimeEnd` `Unknown`) end at the trace's latest job end instead of the dump time. |
 
 A minimal example is `configs/trace_only_conf.yaml`.
 
@@ -140,10 +141,11 @@ Optional columns used when present: `QOS` (default `normal`),
 
 ## Collecting Input Data (SLURM Dumps)
 
-FastSim expects a directory of SLURM accounting/configuration dumps. Three scripts are provided:
+FastSim expects a directory of SLURM accounting/configuration dumps. These scripts are provided:
 
-- `scripts/slurm_dump.sh` — straightforward dump (needs access to all users' accounting data)
-- `scripts/slurm_dump_anon.sh` — anonymizes users/accounts (can be slow on large systems)
+- `scripts/slurm_dump.sh` — the full dump (needs access to all users' accounting data)
+- `scripts/slurm_dump_anon.sh` — the same dump, anonymised for sharing (see below)
+- `scripts/anonymise_dump.py` — anonymises a dump directory you already have
 - `scripts/slurm_dump_user.sh` — **normal-user privileges only**: collects QOS,
   node events, reservations, slurm.conf, and reconstructs associations with
   real shares from `sshare -aP` (the full fairshare tree is usually visible
@@ -162,18 +164,61 @@ The simulator expects paths to these files (see config section):
 - `sinfo_resv.csv`
 - `sreport_resv.csv`
 - `slurm.conf`
+- `dump_time.txt` (when the dump was taken; config key `dump_time`)
 
 Note: the scripts use SLURM’s `-p` “pipe output” formats and some sed/awk cleanup. If you generate these files differently, keep the same delimiter style and columns.
 
+The association dump of `slurm_dump.sh` includes deleted associations
+(`withDeleted`), because jobs in the window may belong to one deleted since;
+its `Flags` column marks them `Deleted`. FastSim doesn't read `Flags` yet, so
+deleted associations are still counted in the fairshare tree (#43).
+
 ### Example usage
 
-Edit STARTTIME and ENDTIME inside the script, then run on a login node with appropriate permissions:
+Run on a login node with appropriate permissions:
 
-    bash scripts/slurm_dump.sh
-    # or
-    bash scripts/slurm_dump_anon.sh
+    bash scripts/slurm_dump.sh --start 2024-09-01 --end 2024-10-01
 
-This creates a `slurm_dump/` directory and (in the non-anon script) archives it.
+This writes `slurm_dump/` and `slurm_dump.tar.gz`. `--start` and `--end`
+(default: the last 90 days) set the window for the job trace, node events and
+historic reservations. The `slurm.conf` copied is the one SLURM's commands
+use: `$SLURM_CONF`, else the `SLURM_CONF` that `scontrol show config`
+reports, else `/etc/slurm/slurm.conf`; `--slurm-conf` overrides it. Run any
+script with `--help` for its options.
+
+### Sharing a dump (anonymisation)
+
+The dumps hold real user, account and reservation names. To share one, use
+
+    bash scripts/slurm_dump_anon.sh --start 2024-09-01 --end 2024-10-01 --impromptu "*repair*"
+
+which dumps into a private temporary directory, anonymises the result into
+`slurm_dump/` and deletes the raw dump. To anonymise a dump you already have:
+
+    python scripts/anonymise_dump.py slurm_dump/ shared_dump/ --impromptu "*repair*"
+
+Both need FastSim's Python environment (`requirements.txt`). What changes:
+
+- users, accounts, reservations, job names and node-event reasons become
+  numbered stand-ins (`user0001`, `acct0001`, `resv0001`, `job0001`,
+  `reason0001`), the same in every file and in the same sort order as the
+  real names, so the simulator schedules the anonymised dump as it does the
+  original; `root` stays `root`;
+- a reservation matching an `--impromptu` pattern is named
+  `resvNNNN_impromptu`, so a config for the shared dump can set
+  `impromptu_reservation_names: ["*_impromptu"]`;
+- `SubmitLine` keeps only the options FastSim reads (`--dependency`,
+  `--reservation`, `--begin`, `--nodelist`, `--exclude`); scripts, paths and
+  other options are dropped;
+- `slurm.conf` keeps only the lines and options FastSim reads (nodes,
+  node sets, partitions, priority and scheduler parameters); hosts, paths,
+  credentials and comments are dropped;
+- the user ID in a job state `CANCELLED by <uid>`, and the cluster name in
+  the events and reservations, are replaced.
+
+Node, partition and QOS names, job IDs, times, limits and shares are kept.
+Files it doesn't recognise are left out (name a supplementary reservations
+file with `--supplementary-resv`), and a column it doesn't know is an error.
 
 ---
 

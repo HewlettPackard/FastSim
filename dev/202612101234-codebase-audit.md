@@ -1161,6 +1161,16 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     (nodes of equal weight are chosen in name order; SLURM uses slurm.conf
     order, and expands hostlists with three or more groups in a different
     order); not changed here, issue #57 (tier 2, opened in the #21 review).
+  - #22's note (`dev/202612282200-dump-scripts-and-data-policy.md`): SC1,
+    SC2, DR3 (dump side) and the D-list done; the scripts take their window
+    as options, find `slurm.conf` as SLURM does, and write `dump_time.txt`
+    (new config key `dump_time`). `scripts/anonymise_dump.py` replaces every
+    identifying field. New: SC3 (`slurm_dump.sh` association dumps lost
+    their shares: sacctmgr's header is `Share`) and SC4 (`CANCELLED by
+    <uid>` in `State`) fixed there; SC5 (`Fairshare=parent` prints `parent`)
+    and DR14 (a job without an association crashes at submit) for #43; DR13
+    (trace records split over lines are dropped by the reader) for #29. F2's
+    4,314 user associations came from sshare, so none is deleted.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

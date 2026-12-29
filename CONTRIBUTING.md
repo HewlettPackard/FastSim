@@ -168,5 +168,7 @@ sim window (a few days, a few minutes of runtime) works well:
 - **No sensitive data** — never commit real site dumps, user/account names,
   hostnames, or credentials. SLURM dumps and results (`slurm_dump/`,
   `power_data/`, `*.csv`, `*.pkl`) are gitignored; use
-  `scripts/slurm_dump_anon.sh` when sharing traces.
+  `scripts/slurm_dump_anon.sh` or `scripts/anonymise_dump.py` when sharing
+  traces. Example configs list generic reservation patterns (e.g.
+  `"*repair*"`), not a site's reservation names.
 - **Known limitations** are documented in the README (Limitations section).
