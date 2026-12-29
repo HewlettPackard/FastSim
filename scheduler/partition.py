@@ -318,7 +318,7 @@ class Node:
     @property
     def free(self):
         """
-        Boolean declaring if this node is available
+        Whether this node is available (True or False)
         """
         return self._free
 
