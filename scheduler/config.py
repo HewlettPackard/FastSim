@@ -34,7 +34,8 @@ from slurm_conf import read_slurm_conf
 # NOTE: approx_excess_assocs remove a number of unused in workload traceassocs from the assoc tree,
 # this is relevant since the fairshare factor scales with the tot number of user assocs. This
 # happend because to capture all assocs they need to be dumped "withDeleted" so you end up with
-# some assocs that never existed at any given time.
+# some assocs that never existed at any given time. (slurm_dump.sh now adds Flags, which marks
+# those "Deleted"; nothing reads it yet, #43.)
 defaults = {
     "defer" : False, # Setting this option will avoid attempting to schedule each job individually 
                      # at job submit time, but defer it until a later time when scheduling multiple jobs 
@@ -101,11 +102,14 @@ defaults = {
     # - qos_dump: QOS synthesized with equal priority and no limits
     # - node_events_dump: no down/drain node events
     # - resv_dump_current / resv_dump_historic: no reservations (job reservation args ignored)
+    # - dump_time (dump_time.txt from the dump scripts): node events still open when the
+    #   dumps were taken end at the trace's latest job end instead
     "assocs_dump" : None,
     "qos_dump" : None,
     "node_events_dump" : None,
     "resv_dump_current" : None,
     "resv_dump_historic" : None,
+    "dump_time" : None,
 }
 
 

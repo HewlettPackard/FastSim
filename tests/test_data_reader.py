@@ -27,7 +27,7 @@ def make_reader(tmp_path, slurm_conf=SLURM_CONF, **dumps):
     conf.write_text(slurm_conf)
     sim_config = SimpleNamespace(
         slurm_conf=str(conf), node_events_dump=None, resv_dump_current=None,
-        resv_dump_historic=None, job_dump=None, qos_dump=None,
+        resv_dump_historic=None, job_dump=None, qos_dump=None, dump_time=None,
         impromptu_reservation_names=[],
     )
     for name, path in dumps.items():
@@ -116,6 +116,30 @@ def test_open_node_event_lasts_until_the_dump(tmp_path):
     assert list(df.TimeEnd) == [max_sim_t, pd.Timestamp("2024-01-02T02:00:00")]
     assert list(df.State) == ["DRAIN", "DOWN"]
     assert list(df.Duration) == [timedelta(days=3), timedelta(hours=1)]
+
+
+def test_open_node_event_lasts_until_the_dump_time(tmp_path):
+    # #22: the dump scripts write dump_time.txt; given as dump_time, it ends
+    # events still open, in place of the trace's latest job end.
+    events = tmp_path / "events.csv"
+    events.write_text(
+        "NodeName|TimeStart|TimeEnd|State|Reason\n"
+        "n1|2024-01-02T00:00:00|Unknown|DRAIN|still open\n"
+        "n2|2024-01-07T00:00:00|Unknown|DOWN|opened after the dump time\n"
+    )
+    dump_time = tmp_path / "dump_time.txt"
+    dump_time.write_text("2024-01-06T12:00:00\n")
+    reader = make_reader(tmp_path, node_events_dump=events, dump_time=dump_time)
+    df = reader.get_node_events(pd.Timestamp("2024-01-05T00:00:00"), "2024-01-02T00:00:00")
+    assert list(df.TimeEnd) == [pd.Timestamp("2024-01-06T12:00:00"), pd.Timestamp("2024-01-07T00:00:00")]
+
+
+def test_a_malformed_dump_time_is_an_error(tmp_path):
+    dump_time = tmp_path / "dump_time.txt"
+    dump_time.write_text("Mon Jan  6 12:00:00 2024\n")
+    reader = make_reader(tmp_path, dump_time=dump_time)
+    with pytest.raises(ValueError, match="should hold one time as YYYY-MM-DDTHH:MM:SS"):
+        reader.get_dump_time()
 
 
 def test_unlimited_time_limit_uses_partition_max_time(tmp_path):

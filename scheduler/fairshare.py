@@ -632,14 +632,17 @@ class FairTree:
         - partitions: the main Partitions object (See above for more thorough explanation)
         """
 
-        # Read association data from sacctmgr_assocs.csv
-        # Old Columns: User|Account|ParentName|Partition|MaxJobs|MaxSubmit
-        # New Columns: Account|User|ParentName|Partition|Shares
+        # Read association data from sacctmgr_assocs.csv. Columns are found by
+        # name: slurm_dump.sh writes User|Account|ParentName|Partition|Share|
+        # MaxJobs|MaxSubmit|Flags (sacctmgr prints the Shares field under the
+        # header "Share", src/sacctmgr/common.c); slurm_dump_user.sh writes
+        # Account|User|ParentName|Partition|Shares from sshare.
         if isinstance(assoc_source, pd.DataFrame):
             assoc_df = assoc_source
         else:
             assoc_df = pd.read_csv(assoc_source, delimiter='|', lineterminator='\n', header=0)
         assoc_df = assoc_df.drop([ col for col in assoc_df.columns if "Unnamed" in col ], axis=1)
+        assoc_df = assoc_df.rename(columns={"Share": "Shares"})
 
         if "Shares" not in assoc_df.columns:
             msg = (
