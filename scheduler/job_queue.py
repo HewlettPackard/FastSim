@@ -180,21 +180,32 @@ class Queue:
         # Clean up dependencies
         self._clean_dependencies()
 
-        # Populate dictionary of Jobs indexed by their Job IDs
+        # Populate dictionary of Jobs indexed by their Job IDs. It is used only
+        # to resolve dependencies; every job is still simulated.
+        # A Job ID can occur more than once. sacct writes a record for each
+        # resize of a job (state RESIZING), all with the job's ID (DR15, #29),
+        # and SLURM reuses IDs after reaching MaxJobId. A dependency on a shared
+        # ID goes to the job submitted first (ties by name and partition, for
+        # determinism). After a MaxJobId wrap SLURM would mean the job holding
+        # the ID at the time; that case is not handled.
         jid_to_job = {}
+        shared_jids = set()
         for job in self.all_jobs:
             if job.jid not in jid_to_job:
                 jid_to_job[job.jid] = job
             else:
-                # If jobs share the same Job ID then choose one to keep
-                # TODO: If this is happening, we have an issue. Should raise an error
-                # or do better bookkeeping here.
+                shared_jids.add(job.jid)
                 prev = jid_to_job[job.jid]
                 if (job.true_submit < prev.true_submit) or (
                     job.true_submit == prev.true_submit and
                     (str(job.name), str(job.partition.name)) < (str(prev.name), str(prev.partition.name))
                 ):
                     jid_to_job[job.jid] = job
+        if shared_jids:
+            print_and_log(logger,
+                f"WARNING: {len(shared_jids)} Job IDs are shared by more than one job; "
+                "a dependency on one goes to the job submitted first"
+            )
         for job in self.all_jobs:
             # If this job has any dependencies, set all jobs that this job
             # is dependent on as dependency targets.
@@ -587,9 +598,9 @@ class Queue:
                 job.reservation = ""
                 job.ignore_in_eval = True
 
-        print_and_log(logger, 
-            ["Missing reservation records for {} resulting in ignoring reservations for ",
-            "{} jobs".format(removed_res, removed_res_cnt)], sep=''
+        print_and_log(logger,
+            f"Missing reservation records for {len(removed_res)} reservations: "
+            f"ignoring the reservation of {removed_res_cnt} jobs"
         )
 
     def _clean_dependencies(self):
@@ -654,7 +665,7 @@ class Queue:
         print_and_log(logger, 
                       f"Removed {removed_dep_cnt} dependencies that cannot be satisfied from workload trace")
         print_and_log(logger, 
-                      f"Ignored {ignored_dep_cnt} in evaulation due to dependency not being in SubmitLine or missing from workload trace")
+                      f"Ignored {ignored_dep_cnt} in evaluation due to dependency not being in SubmitLine or missing from workload trace")
 
 
 
