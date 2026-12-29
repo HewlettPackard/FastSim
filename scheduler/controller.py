@@ -501,16 +501,15 @@ class Controller:
         
         self.power_usage = 0
         """
-        Keeps track of the power used by the cluster.
-        This is only used for outputting information to 
-        the terminal while the simulator is running.
+        The cluster's current power (MW): the sum of each running job's
+        true_node_power * nodes. Written to the power log (when one is set)
+        every step, so it is the quantity power experiments read.
         """
 
         self.predicted_power_usage = 0
         """
-        Keeps track of the predicted cluster power.
-        This is only used for outputting information to 
-        the terminal while the simulator is running.
+        The cluster's current predicted power (MW), from the jobs' predicted
+        power. Written to the power log next to power_usage.
         """
 
         
@@ -539,9 +538,9 @@ class Controller:
         saving checkpoints of the simulation results.
         """
 
-        self.previous_print_hour = self.time.hour
+        self.previous_print_hour = self.time.replace(minute=0, second=0, microsecond=0)
         """
-        Keeps track of the last time stats were printed. This is 
+        The sim-time hour in which stats were last printed. This is
         only used for outputting results to the terminal.
         """
 
@@ -652,14 +651,10 @@ class Controller:
                 next_sched_time, # the next scheduled time for the main scheduler to run
                 next_fairtree_time, # the next time to calculate the fairtree
                 self._next_job_finish(), # the next job finish event
-                self.queue.next_newjob() # the next job submission event
+                self.queue.next_newjob(), # the next job submission event
+                # a delayed main scheduler run, when one is waiting (None otherwise)
+                *([small_sched_waiting_time] if small_sched_waiting_time is not None else []),
             )
-
-            # Since small_sched_waiting_time can be None, we consider this seperately
-            # TODO: refactor this so it can be considered above.
-            if small_sched_waiting_time is not None:
-                if self.time >= small_sched_waiting_time:
-                    self.time = small_sched_waiting_time
 
             # Whether we should run the main and reservation schedulers
             run_main_and_resv_scheduler = False
@@ -726,8 +721,8 @@ class Controller:
             if bf and not self.bf_loop_active:
                 next_bf_time += self.config.bf_interval
 
-            # If we have exceeded the step limit...
-            if max_steps and self.step_cnt > max_steps:
+            # If we have reached the step limit...
+            if max_steps and self.step_cnt >= max_steps:
                 stopped_early = True
                 break
 
@@ -988,6 +983,14 @@ class Controller:
                     for node in nodes
                         if node.running_job is None
             ]
+
+            # Queue._clean_reservations clears every reservation name that has no
+            # record in the reservation dump, so each queued name has an end time.
+            if reservation not in self.resv_end_times:
+                raise KeyError(
+                    f"Jobs are queued for reservation {reservation!r}, which has no "
+                    "record in the reservation dump"
+                )
 
             # If this reservation has ended, but we still need to schedule jobs,
             # allow the job to run on general population nodes.
@@ -1983,11 +1986,7 @@ class Controller:
             update_interval_start=True,
         )
 
-        # Obey backfill-loop contract
-        if self.resv_update and self.bf_loop_active:
-            self.bf_queue.clear()
-
-        # If reservations change between bf yield intervals, 
+        # If reservations change between bf yield intervals,
         # the bf loop breaks (even with bf_continue)
         if self.resv_update and self.bf_loop_active:
             self.bf_queue = []
@@ -2114,10 +2113,12 @@ class Controller:
 
 
     def _print_stats(self):
-        # Print once per hour
-        if getattr(self, "previous_print_hour", None) == self.time.hour:
+        # Print once per hour of sim time. Compare the whole hour, not the hour
+        # of day, so a jump of a whole number of days still prints.
+        this_hour = self.time.replace(minute=0, second=0, microsecond=0)
+        if getattr(self, "previous_print_hour", None) == this_hour:
             return
-        self.previous_print_hour = self.time.hour
+        self.previous_print_hour = this_hour
 
         # Console that can also export plain text for logging
         if not hasattr(self, "_console"):
