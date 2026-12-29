@@ -283,13 +283,14 @@ class Node:
         two partitions are equal (instead we compare the string names of partitions)
         """
 
-        # NOTE This is from when I was allowing the BF sched to plan nodes in a way that would be
-        # respected by the main scheduling loop. Not doing this anymore so there is only ever 2
-        # entries. Might be useful I want to implement a node going in and then out of a
-        # reservation.
-        # The beginning and end time of an interval for this node
-        # An interval is bounded by events, either drain/down events, reservations, or running jobs.
-        # TODO: Need to return to this to be sure this is accurate.
+        # The interval in which this node is free for its current reservation
+        # ('' is general use): [0] is when it becomes free (now, or the end limit
+        # of the job running on it) and [1] is when that ends (the end of its
+        # current reservation, the start of its next one, or datetime.max). A down
+        # node has [datetime.max, datetime.max]. The node is filed under this
+        # interval in Partitions.free_blocks[self.reservation]. It is a list of
+        # two, and some code reads [1] as [-1]: an earlier design let the
+        # backfill scheduler add planned entries in between.
         self.interval_times = [
             datetime.datetime.min,
             # If there is a reservation schedule for this node, the end of this initial interval
@@ -298,8 +299,6 @@ class Node:
             datetime.datetime.max if not reservation_schedule else reservation_schedule[-1][0]
         ]
 
-        # TODO: Need to return to this for documentation
-        self.bf_free_blocks_start = None 
 
     def __hash__(self):
         return self._stable_hash
