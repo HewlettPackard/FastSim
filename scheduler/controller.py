@@ -1018,12 +1018,11 @@ class Controller:
             for job in reversed(res_queue):
                 i_job -= 1
 
-                # Stop trying to schedule jobs if we have exceeded the sched_depth limit
+                # Stop trying to schedule jobs if we have exceeded the sched_depth limit.
+                # The condition stays true for the rest of the queue, and nothing
+                # before it has an effect, so stop here (RS2, #24).
                 if self.num_sched_test_step >= sched_depth:
-                    continue
-                    # There's no point in continuing this loop, since the above condition
-                    # will be true in all subsequent iterations, so let's break -KM
-                    # break
+                    break
                 self.num_sched_test_step += 1
 
                 # If this job should be held due to reaching QOS limits, skip it

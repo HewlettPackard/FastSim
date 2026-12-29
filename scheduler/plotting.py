@@ -64,14 +64,11 @@ def compute_wait_event_df(df, by=None):
         return s.dt.as_unit('s').astype('int64') / 3600
 
     def _one_group(group_df):
-        # Duplicate rows by 'nodes'
-        new_rows = []
-        for _, row in group_df.iterrows():
-            num_duplicates = int(row['nodes'])
-            for _ in range(num_duplicates):
-                new_rows.append(row.to_dict())
-
-        new_df = pd.DataFrame(new_rows).reset_index(drop=True)
+        # Duplicate rows by 'nodes': one row per node of each job, in order.
+        # Only submit and start are used. Repeating the row positions is
+        # much faster than a dict per node (PL2, #24).
+        repeats = np.repeat(np.arange(len(group_df)), [int(n) for n in group_df['nodes']])
+        new_df = group_df[['submit', 'start']].iloc[repeats].reset_index(drop=True)
         if new_df.empty:
             return pd.DataFrame({'time': [], 'avg_wait': []})
 
