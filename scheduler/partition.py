@@ -212,7 +212,7 @@ class Node:
 
         self.rack = nid[:5]
         """
-        The node rack is declared in the first 5 characters, e.g. x1008 from node ID x1008c0s0b0n0.
+        The node rack is declared in the first 5 characters, e.g. r0012 from node ID r0012n05.
 
         TODO: This is specific to that naming convention, and needs to be generalized via configuration.
         """

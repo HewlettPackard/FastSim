@@ -5,6 +5,8 @@
 #
 # Run on a login node:  bash check_dump_access.sh
 
+. "$(cd "$(dirname "$0")" && pwd)/dump_common.sh"
+
 PROBE_START=$(date -d "yesterday" +%Y-%m-%dT00:00:00 2>/dev/null || date -v-1d +%Y-%m-%dT00:00:00)
 PROBE_END=$(date +%Y-%m-%dT00:00:00)
 
@@ -16,14 +18,11 @@ printf "%-22s %-22s %-8s %s\n" "INPUT" "CONFIG KEY" "STATUS" "DETAIL"
 printf "%s\n" "--------------------------------------------------------------------------------"
 
 # --- slurm.conf (required) ---
-found_conf=""
-for conf in "$SLURM_CONF" /nopt/slurm/etc/slurm.conf /etc/slurm/slurm.conf; do
-    if [ -n "$conf" ] && [ -r "$conf" ]; then found_conf="$conf"; break; fi
-done
+found_conf=$(find_slurm_conf)
 if [ -n "$found_conf" ]; then
     report "slurm.conf" "slurm_conf" "OK" "$found_conf"
 else
-    report "slurm.conf" "slurm_conf" "MISSING" "not readable at common paths; ask admins or use scontrol write config"
+    report "slurm.conf" "slurm_conf" "MISSING" "not at \$SLURM_CONF, scontrol's SLURM_CONF or /etc/slurm; ask admins or use scontrol write config"
 fi
 
 # --- job trace (required): can you see other users' jobs? ---

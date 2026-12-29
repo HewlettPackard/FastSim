@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 from aux_funcs import (
-    expand_hostlist, timelimit_str_to_timedelta, convert_to_raw, get_sbatch_cli_arg, split_and_mask_events, print_and_log,
+    expand_hostlist, timelimit_str_to_timedelta, convert_to_raw, get_sbatch_cli_arg, SUBMIT_LINE_OPTIONS, split_and_mask_events, print_and_log,
     expand_array_job_id,
 )
 from slurm_conf import read_slurm_conf, options as slurm_conf_options
@@ -113,6 +113,7 @@ class SlurmDataReader:
         self.resv_dump_historic = sim_config.resv_dump_historic
         self.job_dump = sim_config.job_dump
         self.qos_dump = sim_config.qos_dump
+        self.dump_time = sim_config.dump_time
         self.impromptu_reservation_names = sim_config.impromptu_reservation_names
 
     def get_nodes_partitions(self, considered_partitions, max_sim_t, sim_start, sim_end):
@@ -128,6 +129,24 @@ class SlurmDataReader:
         nid_data = self.gather_node_data_from_events_resv_and_conf(nid_partitions, nid_weight, df_events, df_resv)
 
         return nid_data, partition_data, valid_resv, resv_end_times
+
+    def get_dump_time(self):
+        """
+        Return when the dumps were taken, from the dump_time file the dump
+        scripts write (one local time, YYYY-MM-DDTHH:MM:SS), or None if the
+        config gives no dump_time.
+        """
+        if not self.dump_time:
+            return None
+        with open(self.dump_time) as f:
+            text = f.read().strip()
+        try:
+            return pd.Timestamp(datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%S"))
+        except ValueError:
+            raise ValueError(
+                f"dump_time file {self.dump_time} should hold one time as "
+                f"YYYY-MM-DDTHH:MM:SS, not {text!r}"
+            ) from None
 
     def get_node_events(self, max_sim_t, sim_start):
         """
@@ -152,12 +171,15 @@ class SlurmDataReader:
         df_events.TimeStart = pd.to_datetime(df_events.TimeStart, format="%Y-%m-%dT%H:%M:%S")
         # sacctmgr prints TimeEnd "Unknown" for an event still open when the
         # dump was taken: the node stayed in that state at least until then.
-        # The trace's latest job end (max_sim_t) stands in for the dump time.
+        # That is the dump_time file's time if one is given; otherwise the
+        # trace's latest job end (max_sim_t) stands in for it.
+        dump_time = self.get_dump_time()
+        open_until = max_sim_t if dump_time is None else dump_time
         still_open = df_events.TimeEnd == "Unknown"
         df_events.TimeEnd = pd.to_datetime(
             df_events.TimeEnd.where(~still_open), format="%Y-%m-%dT%H:%M:%S"
         )
-        df_events.loc[still_open, "TimeEnd"] = df_events.loc[still_open, "TimeStart"].clip(lower=max_sim_t)
+        df_events.loc[still_open, "TimeEnd"] = df_events.loc[still_open, "TimeStart"].clip(lower=open_until)
 
         # Filter events by TimeEnd, otherwise the simulator will erroneously place nodes in Down state for past events.
         df_events = df_events.loc[df_events.TimeEnd >= pd.Timestamp(sim_start)]
@@ -840,34 +862,13 @@ class SlurmDataReader:
         # TODO: All of this should be handled by changing the slurm_dump.sh script to get these
         # directly from sacct.
         if "SubmitLine" in df_jobs:
-            df_jobs["DependencyArg"] = df_jobs.SubmitLine.apply( 
-                # Defer the start of this job until the specified dependencies have been satisfied.
-                lambda row: get_sbatch_cli_arg(row, long="--dependency", short="-d")
-            )
-            df_jobs["ReservationArg"] = df_jobs.SubmitLine.apply(
-                # Allocate resources for the job from the named reservation.
-                lambda row: get_sbatch_cli_arg(row, long="--reservation")
-            )
-            df_jobs["BeginArg"] = df_jobs.SubmitLine.apply(
-                # Submit the batch script to the Slurm controller immediately, like normal, but 
-                # tell the controller to defer the allocation of the job until the specified time. 
-                lambda row: get_sbatch_cli_arg(row, long="--begin", short="-b")
-            )
-            df_jobs["NodelistArg"] = df_jobs.SubmitLine.apply(
-                # Request a specific list of hosts. The job will contain all of these hosts and 
-                # possibly additional hosts as needed to satisfy resource requirements.
-                lambda row: get_sbatch_cli_arg(row, long="--nodelist", short="-w")
-            )
-            df_jobs["ExcludeArg"] = df_jobs.SubmitLine.apply(
-                # Explicitly exclude certain nodes from the resources granted to the job.
-                lambda row: get_sbatch_cli_arg(row, long="--exclude", short="-x")
-            )
+            for column, (long, short) in SUBMIT_LINE_OPTIONS.items():
+                df_jobs[column] = df_jobs.SubmitLine.apply(
+                    lambda line, long=long, short=short: get_sbatch_cli_arg(line, long=long, short=short)
+                )
         else:
-            df_jobs["DependencyArg"] = df_jobs.apply(lambda row: None, axis=1)
-            df_jobs["ReservationArg"] = df_jobs.apply(lambda row: None, axis=1)
-            df_jobs["BeginArg"] = df_jobs.apply(lambda row: None, axis=1)
-            df_jobs["NodelistArg"] = df_jobs.apply(lambda row: None, axis=1)
-            df_jobs["ExcludeArg"] = df_jobs.apply(lambda row: None, axis=1)
+            for column in SUBMIT_LINE_OPTIONS:
+                df_jobs[column] = df_jobs.apply(lambda row: None, axis=1)
 
         # Get supplementary reservation data. This file needs to come from a separate database, and this may not be generally available.
         # If supplementary_resv is provided, read it in and merge it with the df_jobs dataframe. 

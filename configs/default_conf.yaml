@@ -5,6 +5,9 @@ resv_dump_current: "../slurm_dump/sinfo_resv.csv"
 resv_dump_historic: "../slurm_dump/sreport_resv.csv"
 job_dump: "../slurm_dump/sacct_jobs.csv"
 slurm_conf: "../slurm_dump/slurm.conf"
+# When the dumps were taken (the dump scripts write dump_time.txt): node events
+# still open then end at this time. Without it, the trace's latest job end is used.
+# dump_time: "../slurm_dump/dump_time.txt"
 
 # The partitions considered by the simulator. Jobs submitted to other partitions will be ignored.
 considered_partitions: ["debug", "short", "standard", "long", "standby"]
@@ -40,12 +43,8 @@ max_switch_nodes: 256       # This is maximum size of a job that might be constr
 # nodes should be held out of the set available for job scheduling such as when a node goes down 
 # and needs to be repaired. These do not cause the nodes to be drained in advance of the reservation time.
 # Each entry is a reservation name or a shell-style pattern ("*" matches any text).
-impromptu_reservation_names: [
-                              "multijob",
-                              "systemtime-gpu",
-                              "systemtime-cpu",
-                              "*repair*"
-                              ]
+# List your site's own. For a dump anonymised with --impromptu, use "*_impromptu".
+impromptu_reservation_names: ["*repair*"]
 
 initialize: True # Whether to start the simulator with an intial state at sim_start
 sim_start: '2025-01-01T00:00:00'

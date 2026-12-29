@@ -60,3 +60,14 @@ def read_slurm_conf(path):
 def options(pairs):
     """Return a line's pairs as a dict keyed by lowercase key (later wins)."""
     return {key.lower(): value for key, value in pairs}
+
+
+# The options data_reader.py reads from each kind of definition line, in
+# lowercase. anonymise_dump.py keeps only these (and the top-level options
+# config.py reads) when it cleans a slurm.conf for sharing, so add an option
+# here when the reader starts to use it.
+definition_options = {
+    "nodename": ("feature", "features", "weight"),
+    "nodeset": ("feature", "nodes"),
+    "partitionname": ("maxtime", "nodes", "priorityjobfactor", "prioritytier", "qos"),
+}

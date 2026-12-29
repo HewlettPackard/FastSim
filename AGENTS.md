@@ -45,7 +45,7 @@ All source lives in `scheduler/`:
 
 Other directories: `configs/` (YAML configs; `default_conf.yaml` is the
 documented template, `kestrel_conf.yaml` the live power-aware example),
-`scripts/` (SLURM dump collection), `tests/` (pytest, synthetic inputs),
+`scripts/` (SLURM dump collection and anonymisation), `tests/` (pytest, synthetic inputs),
 `docs/` (paper + diagram).
 
 Run: `python scheduler/main.py <config.yaml> --output results.pkl`

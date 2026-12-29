@@ -47,42 +47,11 @@ Pdefault: 600            # power per node (W) when a job has no energy data; als
 
 save_interval_steps: 50000
 max_switch_nodes: 256
-# Names or shell-style patterns ("*repair*": every reservation with "repair" in its name)
-impromptu_reservation_names: ["*repair*",
-                              "april18-hold", 
-                              "april-maintenance",
-                              "lustre-outage",
-                              "multijob",
-                              "multijob-running",
-                              "node-repair",
-                              "stop-scheduling",
-                              "wind-event",
-                              "storage-outage",
-                              "phase2-maintenance",
-                              "kestrel-downtime-cpu", # It looks like these three were scheduled in advance because 
-                              "kestrel-downtime",     # the system clearly gets drained starting 2 days before the 
-                              "kestrel-downtime-gpu", # resv time, which aligns with 48-hour standard job wc requested.
-                              "weto-debug",
-                              "fabric-issue",
-                              "lustre_issue",
-                              "FY_cutover",
-                              "gpu-all",
-                              "systemtime-gpu",
-                              "systemtime-gpu-a100",
-                              "systemtime-cpu",
-                              "cdu5-outage",
-                              "cabling",
-                              "cabling-ext",
-                              "cluster-expansion",
-                              "cabling-benchmark",
-                              "hfm",
-                              "gpu-acceptance",
-                              "maint-gpu",
-                              "maint-cpu",
-                              "hsn-reseat",
-                              "apps-hbw",
-                              "july-fake-resv" # I made this reservation to deal with a scheduling issue -KM
-                              ]
+# Reservations put in place reactively (e.g. to repair nodes), so nodes are
+# not drained ahead of them. List your site's own: names or shell-style
+# patterns ("*repair*": every reservation with "repair" in its name). For a
+# dump anonymised with --impromptu, use "*_impromptu".
+impromptu_reservation_names: ["*repair*"]
 
 supplementary_resv: "slurm_dump/kestrel_jobs_w_reservations.csv" 
 predicted_power: "power_data/predicted_power.pkl"

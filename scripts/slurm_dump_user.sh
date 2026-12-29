@@ -13,6 +13,9 @@
 
 set -u
 
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+. "$SCRIPT_DIR/dump_common.sh"
+
 usage () {
     cat <<'EOF'
 Usage: slurm_dump_user.sh [options]
@@ -23,8 +26,9 @@ Options:
                          Default: 90 days ago.
   -e, --end DATETIME     Window end for history items. Default: now.
   -o, --outdir DIR       Output directory. Default: slurm_dump
-  -c, --slurm-conf PATH  slurm.conf location. Default: $SLURM_CONF if set,
-                         else /nopt/slurm/etc/slurm.conf, else /etc/slurm/slurm.conf
+  -c, --slurm-conf PATH  slurm.conf location. Default: $SLURM_CONF if set, else
+                         the SLURM_CONF that `scontrol show config` reports,
+                         else /etc/slurm/slurm.conf
   -i, --include LIST     Comma-separated subset to collect. Default: all of
                          qos,events,resv_current,resv_historic,assocs,slurm_conf
   -n, --dry-run          Print what would be collected (and the exact commands)
@@ -41,22 +45,17 @@ Each output maps to a FastSim YAML config key:
   resv_historic -> resv_dump_historic  (sreport_resv.csv)
   assocs        -> assocs_dump         (sacctmgr_assocs.csv, real shares via sshare)
   slurm_conf    -> slurm_conf          (slurm.conf)
+The time the dump starts is written to dump_time.txt (config key dump_time).
 EOF
 }
 
 # ---- defaults ----
-default_start () { date -d "90 days ago" +%Y-%m-%dT00:00:00 2>/dev/null || date -v-90d +%Y-%m-%dT00:00:00; }
 STARTTIME=$(default_start)
 ENDTIME=$(date +%Y-%m-%dT%H:%M:%S)
 OUTDIR="slurm_dump"
 INCLUDE="qos,events,resv_current,resv_historic,assocs,slurm_conf"
 DRY_RUN=0
-SLURM_CONF_PATH="${SLURM_CONF:-}"
-if [ -z "$SLURM_CONF_PATH" ]; then
-    for candidate in /nopt/slurm/etc/slurm.conf /etc/slurm/slurm.conf; do
-        [ -r "$candidate" ] && SLURM_CONF_PATH="$candidate" && break
-    done
-fi
+SLURM_CONF_PATH=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -70,6 +69,8 @@ while [ $# -gt 0 ]; do
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+[ -n "$SLURM_CONF_PATH" ] || SLURM_CONF_PATH=$(find_slurm_conf)
 
 included () { case ",$INCLUDE," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
@@ -98,7 +99,10 @@ echo "  output dir     : $OUTDIR"
 echo "  collecting     : $INCLUDE"
 echo
 
-[ "$DRY_RUN" -eq 1 ] || mkdir -p "$OUTDIR"
+if [ "$DRY_RUN" -eq 0 ]; then
+    mkdir -p "$OUTDIR"
+    write_dump_time "$OUTDIR"
+fi
 
 if included qos; then
     run "QOS definitions (snapshot)" "$OUTDIR/sacctmgr_qos.csv" \

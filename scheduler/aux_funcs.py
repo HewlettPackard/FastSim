@@ -306,6 +306,23 @@ def get_sbatch_cli_arg(submit_line, long="", short=""):
     return target_arg
 
 
+# The submit-line options the simulator reads, as {job column: (long, short)}.
+# data_reader.py adds each as a column of the job table; anonymise_dump.py
+# keeps only these when it rewrites a SubmitLine for sharing.
+SUBMIT_LINE_OPTIONS = {
+    # Defer the start of the job until its dependencies are satisfied.
+    "DependencyArg": ("--dependency", "-d"),
+    # Allocate the job's resources from the named reservation.
+    "ReservationArg": ("--reservation", ""),
+    # Submit now, but defer the job's allocation until the given time.
+    "BeginArg": ("--begin", "-b"),
+    # Request specific hosts (the job may get more to meet its node count).
+    "NodelistArg": ("--nodelist", "-w"),
+    # Exclude hosts from the job's allocation.
+    "ExcludeArg": ("--exclude", "-x"),
+}
+
+
 UNLIMITED_TIME_STRINGS = {"UNLIMITED", "INFINITE", "-1", "PARTITION_LIMIT"}
 
 
