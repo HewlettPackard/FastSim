@@ -648,14 +648,16 @@ class Queue:
                         # (#18). In an AND list the job is just dropped.
                         job.dependency.conditions_met = True
 
-            # Remove dependencies that are already met that aren't singletons.
-            # NOTE (Q16, #18): this was meant to drop dependencies whose job IDs
-            # were all filtered out above, but it only matches a dependency with
-            # no conditions at all, which parsing never produces, so nothing is
-            # removed. Such dependencies are kept and released when the job is
-            # submitted. Fixing it changes the dependency and ignore_in_eval
-            # output columns; see the #18 dev note.
-            if not job.dependency.conditions and not job.dependency.singleton:
+            # Remove a dependency with no job left in it (every job ID was
+            # outside the trace) unless it is also a singleton. SLURM lifts a
+            # dependency on jobs it has no record of, so the job runs as if it
+            # had none; a job that really waited on it is left out of the
+            # evaluation (Q16, #23). Before #23 the test never matched, so these
+            # were kept with empty job sets and released at submit.
+            if (
+                all(not job_ids for _, job_ids in job.dependency.conditions)
+                and not job.dependency.singleton
+            ):
                 removed_dep_cnt += 1
                 job.dependency = None
                 if job.reason == "Dependency":
