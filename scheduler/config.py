@@ -31,11 +31,11 @@ from slurm_conf import read_slurm_conf
 
 # Built-in defaults for SLURM parameters are SLURM's own defaults (slurm.conf(5),
 # SLURM 24.05); slurm.conf and then the YAML config override them.
-# NOTE: approx_excess_assocs remove a number of unused in workload traceassocs from the assoc tree,
-# this is relevant since the fairshare factor scales with the tot number of user assocs. This
-# happend because to capture all assocs they need to be dumped "withDeleted" so you end up with
-# some assocs that never existed at any given time. (slurm_dump.sh now adds Flags, which marks
-# those "Deleted"; nothing reads it yet, #43.)
+# NOTE: approx_excess_assocs has no effect. It was meant to remove that many
+# associations without jobs from the fairshare tree, since the fairshare factor
+# scales with the number of user associations; that code is commented out. It is
+# kept for #43, which decides which associations the tree holds (slurm_dump.sh
+# marks deleted associations "Deleted" in Flags; nothing reads it yet).
 defaults = {
     "defer" : False, # Setting this option will avoid attempting to schedule each job individually 
                      # at job submit time, but defer it until a later time when scheduling multiple jobs 

@@ -1171,6 +1171,15 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     and DR14 (a job without an association crashes at submit) for #43; DR13
     (trace records split over lines are dropped by the reader) for #29. F2's
     4,314 user associations came from sshare, so none is deleted.
+  - #23's note (`dev/202612282315-hygiene-and-docs-drift.md`): L5, RS3,
+    I2, I3, Q11 (rest), F6, PT3, DR7, the main-loop `min()`, `_print_stats`
+    and CF4 done; IS1 was already done in #16. Q16 fixed (output columns
+    only). `approx_excess_assocs` kept, documented as having no effect, for
+    #43. New: DR15 (`RESIZING` records read as separate jobs; none in the
+    window), added to #29. I4 (raised in review: the power log's predicted
+    power is 0 without predictions and NaN once a job without one starts)
+    led to #60 (tier 1, output-schema): predictions move from the core into
+    the power plug-in's parameters, which removes the code I4 is in.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

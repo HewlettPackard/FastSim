@@ -308,12 +308,11 @@ class FairTree:
         - decay_halflife: PriorityDecayHalfLife from the Slurm configuration.
         - init_time: Minimum job start time
         - active_usrs: the set of all users that submitted jobs
-        - excess_usr_assocs: a simulator-specific parameter that approximates the number of excess
-                             associations. approx_excess_assocs removes a number of unused in workload 
-                             traceassocs from the assoc tree, this is relevant since the fairshare factor 
-                             scales with the tot number of user assocs. This happened because to capture 
-                             all assocs they need to be dumped "withDeleted" so you end up with some assocs 
-                             that never existed at any given time.
+        - excess_usr_assocs: config approx_excess_assocs. It has no effect: the code that
+                             removed that many associations without jobs from the tree is
+                             commented out in _load_tree_slurm. It is kept for #43, which
+                             decides which associations the tree holds (the fairshare factor
+                             scales with the number of user associations).
         - partitions: the main Partitions object 
                         partitions:         the set of all Partition objects
                         partitions_by_name: a dictionary of all Partition objects indexed by their string name
@@ -346,11 +345,6 @@ class FairTree:
         1 - (the decay constant we see in the wikipedia equation).
         """
         
-        self.decay_constant_this_traversal = None
-        """
-        XXX Need to revisit this. Seems like a bookkeeping parameter.
-        """
-
         self.root_node, flat_tree = self._load_tree_slurm(
             assoc_source, active_usrs, excess_usr_assocs, partitions
         )
@@ -502,23 +496,6 @@ class FairTree:
             for node in level:
                 node.usage *= remaining_proportion
 
-    def update_shares(self, current_node, account_shares):
-        """
-        Update shares for all Account nodes in fairtree.
-
-        Parameters:
-        - current_node: starts with Root
-        - account_shares: dictionary of new account share indexed by account name for all accounts
-        """
-        if current_node.is_leaf:
-            return
-        else:
-            current_node.shares = account_shares[current_node.name]
-            
-        for child_node in current_node.children:
-            self.update_shares(child_node, account_shares)
-        
-    
     def _tree_traversal(self, current_node, rank=-1, last_leaf_levelfs=None, tie_cnt=0):
         """
         Recursively compute levelFS and sort (decay past usages as we go)
@@ -627,8 +604,7 @@ class FairTree:
         - assoc_source: path to sacctmgr_assocs.csv, or a prepared DataFrame with
                         the same columns (e.g. synthesized from the job trace)
         - active_usrs: the set of all users that submitted jobs
-        - excess_usr_assocs: a simulator-specific parameter that approximates the number of excess
-                             associations. (See above for more thorough explanation)
+        - excess_usr_assocs: has no effect (see FairTree.__init__)
         - partitions: the main Partitions object (See above for more thorough explanation)
         """
 

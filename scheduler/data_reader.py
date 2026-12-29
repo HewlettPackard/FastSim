@@ -913,13 +913,26 @@ class SlurmDataReader:
 
         # Convert JobIDs to strings
         df_jobs.JobID = df_jobs.JobID.apply(lambda row: str(row))
+        is_het = df_jobs.JobID.str.contains("+", regex=False)
         print_and_log(logger, "{} heterogeneous JobIDs converted to regular JobIDs".format(
-            len(df_jobs.loc[(df_jobs.JobID.str.contains("+", regex=False))])
+            is_het.sum()
         ))
-        # Handle heterogeneous JobIDs
+        # Handle heterogeneous JobIDs (DR7). sacct shows a component as
+        # het_job_id+het_job_offset (src/common/slurmdb_defs.c), but each
+        # component has its own job ID. slurmctld creates the components one
+        # after another under one lock (_slurm_rpc_submit_batch_het_job,
+        # src/slurmctld/proc_req.c), so their IDs are consecutive and the sum is
+        # the component's job ID, unless an ID was skipped (in use, or a
+        # MaxJobId wrap). The warning below catches that.
         df_jobs.JobID = df_jobs.JobID.apply(
             lambda row: str(int(row.split("+")[0]) + int(row.split("+")[1])) if "+" in row else row
         )
+        collisions = set(df_jobs.JobID[is_het]) & set(df_jobs.JobID[~is_het])
+        if collisions:
+            print_and_log(logger,
+                f"WARNING: {len(collisions)} heterogeneous job components share a Job ID "
+                "with another job"
+            )
 
         # Create a list of jobs in the place of job arrays
         df_jobs.JobID = df_jobs.JobID.apply(expand_array_job_id)

@@ -57,6 +57,28 @@ def test_or_dependency_on_a_job_missing_from_the_trace_is_satisfied():
     assert dependent.dependency.can_release([], [])
 
 
+@pytest.mark.parametrize("dependency", ["afterok:98:99", "afterok:98,after:99", "afterok:98?afterok:99"])
+def test_a_dependency_with_no_job_left_in_the_trace_is_removed(dependency):
+    # Q16: jobs 98 and 99 are not in the trace. SLURM lifts the dependency;
+    # a job that really waited on it is left out of the evaluation.
+    waited = trace_job("20", Dependency(dependency, "u", "n"))
+    waited.reason = "Dependency"
+    other = trace_job("21", Dependency(dependency, "u", "n"))
+    queue = queue_with_jobs(trace_job("11"), waited, other)
+    queue._clean_dependencies()
+    assert waited.dependency is None and waited.ignore_in_eval
+    assert other.dependency is None and not other.ignore_in_eval
+
+
+def test_a_dependency_with_a_job_left_or_a_singleton_is_kept():
+    kept = trace_job("20", Dependency("afterok:99,after:11", "u", "n"))
+    singleton = trace_job("21", Dependency("afterok:99,singleton", "u", "n"))
+    queue = queue_with_jobs(trace_job("11"), kept, singleton)
+    queue._clean_dependencies()
+    assert kept.dependency.conditions == [("afterany", set()), ("after", {"11"})]
+    assert singleton.dependency.singleton and not singleton.ignore_in_eval
+
+
 class Target:
     """A job a dependency waits on; only its state matters."""
 

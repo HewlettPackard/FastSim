@@ -8,6 +8,9 @@ slurm_conf: "../slurm_dump/slurm.conf"
 # When the dumps were taken (the dump scripts write dump_time.txt): node events
 # still open then end at this time. Without it, the trace's latest job end is used.
 # dump_time: "../slurm_dump/dump_time.txt"
+# Optional: reservations of jobs whose submit line doesn't name one ('|'-separated,
+# columns job_id, reservation and optionally array_pos). No effect under pandas 3 yet (#49).
+# supplementary_resv: "../slurm_dump/jobs_w_reservations.csv"
 
 # The partitions considered by the simulator. Jobs submitted to other partitions will be ignored.
 considered_partitions: ["debug", "short", "standard", "long", "standby"]
@@ -34,10 +37,29 @@ bf_yield_sleep: 500000      # The backfill scheduler will periodically relinquis
                             # This specifies the length of time for which the locks are relinquished in microseconds.
 max_switch_wait: 0          # Specifies the maximum time a job can wait for desired number of leaf switches. Setting to zero bypasses this wait.
 
+# These are read from slurm.conf when set there; set them here to override it.
+# Unset in both, SLURM's defaults apply (shown).
+# PriorityWeightAge: 0
+# PriorityWeightFairshare: 0
+# PriorityWeightJobSize: 0
+# PriorityWeightPartition: 0
+# PriorityWeightQOS: 0
+# PriorityCalcPeriod: 5       # minutes
+# PriorityDecayHalfLife: 7    # days
+# PriorityMaxAge: 7           # days
+# OverTimeLimit: 0            # minutes; with KillWait, added to time limits in backfill plans
+# KillWait: 30                # seconds
+# Read but no effect: the simulator always behaves as if defer and bf_continue
+# are set, and never requeues a job.
+# defer: False
+# bf_continue: False
+# JobRequeue: 1
+
 # Simulator-specific config parameters
-approx_excess_assocs: 0
+approx_excess_assocs: 0     # No effect (kept for #43, which decides which associations the fairshare tree holds)
 approx_bf_try_per_sec : 3
 max_switch_nodes: 256       # This is maximum size of a job that might be constrained by max_switch_wait
+bd_threshold: 60            # Minimum runtime (minutes) in the bounded slowdown of the end-of-run summary
 
 # This is the list of reservation names reactively put in place by sysadmins, for instances where 
 # nodes should be held out of the set available for job scheduling such as when a node goes down 
@@ -58,6 +80,9 @@ Pdefault: 600
 # file, relative to the repo root or absolute, whose value is added to each
 # job's priority without a weight. Its parameters are its own; see the
 # plug-in's docstring and the README. Unset: no site factor.
+# The power plug-in also needs these two inputs (pickles keyed by job_array_id):
+# predicted_power: "../power_data/predicted_power.pkl"      # predicted power per node (W)
+# predicted_runtime: "../power_data/predicted_runtime.pkl"  # predicted runtime (s)
 # PrioritySiteFactorPlugin: plugins/power_site_factor.py
 # PrioritySiteFactorParameters:
 #   max_points: 764730000   # e.g. the sum of the PriorityWeight* values, so it dominates
