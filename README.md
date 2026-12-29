@@ -54,10 +54,13 @@ Some notable behaviors are not implemented (or only partially approximated):
 - Partition-level resource limits beyond basic filtering
 - Full topology-aware placement
 - Job preemption
-- Heterogeneous jobs
+- Heterogeneous jobs (each component is simulated as a separate job)
 - OR (`?`) dependencies on a job array (the run stops with `NotImplementedError`)
 - `afterok`/`afternotok` dependencies are treated as `afterany`, and `+time` offsets are ignored
 - Jobs still waiting when the run ends (on a dependency, a reservation or a QOS submit hold) and jobs rejected at submit are not in the results; the run log ends with a warning that counts them
+- Jobs are chosen by what really happened: a job that started after `sim_end` is never simulated, even if it was queued at `sim_start` or submitted in the window, so the simulated queue is shorter than the real one (R8, #29)
+- Jobs cancelled while pending are dropped from the trace, so they never queue, compete for priority or count against submit limits (DR1, #39)
+- A node that drains is treated as down: its running jobs are moved to other nodes or shrunk instead of finishing (FD1, #42)
 - Built-in priority factors are recomputed when a queue is sorted, not once per `PriorityCalcPeriod` as in SLURM (site factors do follow `PriorityCalcPeriod`; #55)
 - Many SLURM flags/edge-case reservation behaviors
 
@@ -242,7 +245,12 @@ These keys must be present:
 - `sim_start`, `sim_end`
 
 Optional input dumps (see Input Data above): `assocs_dump`, `qos_dump`,
-`node_events_dump`, `resv_dump_current`, `resv_dump_historic`.
+`node_events_dump`, `resv_dump_current`, `resv_dump_historic`, `dump_time`.
+
+`supplementary_resv` (optional) names a `|`-separated file with columns
+`job_id`, `reservation` and optionally `array_pos`, giving the reservation of
+jobs whose submit line doesn't name one. Under pandas 3 it currently has no
+effect (R6b, #49).
 
 Examples: `configs/trace_only_conf.yaml` (minimal), `configs/default_conf.yaml`
 (full dumps).
@@ -255,6 +263,7 @@ Most commonly edited keys include:
 - `initialize` — whether to build an initial running state at sim_start
 - `sim_start`, `sim_end` — ISO8601 timestamps, e.g. 2025-01-01T00:00:00
 - `save_interval_steps` — checkpoint interval in steps
+- `bd_threshold` — minimum runtime (minutes) in the bounded slowdown of the end-of-run summary
 
 ### Scheduler / backfill knobs
 
@@ -273,7 +282,20 @@ Examples (all are documented inline in `configs/default_conf.yaml`):
 - `max_switch_wait`
 - `max_switch_nodes`
 - `approx_bf_try_per_sec` — throughput calibration for backfill’s time-sliced approximation
-- `approx_excess_assocs` — trims unused associations for fairshare scaling
+- `approx_excess_assocs` — has no effect (kept for #43, which decides which associations the fairshare tree holds)
+
+### Priority and other slurm.conf parameters
+
+Read from slurm.conf when set there; YAML overrides them, and SLURM's defaults
+apply otherwise:
+
+- `PriorityWeightAge`, `PriorityWeightFairshare`, `PriorityWeightJobSize`,
+  `PriorityWeightPartition`, `PriorityWeightQOS` — multifactor priority weights
+- `PriorityCalcPeriod`, `PriorityDecayHalfLife`, `PriorityMaxAge`
+- `OverTimeLimit`, `KillWait` — added to each job's time limit in backfill plans
+- `defer`, `bf_continue` (SchedulerParameters) and `JobRequeue` — read, but
+  with no effect: the simulator always behaves as if `defer` and `bf_continue`
+  are set, and never requeues a job
 
 ### Reservations and system behavior
 
@@ -532,7 +554,7 @@ FastSim includes optimizations (e.g., early termination when the shortest reques
 
 ### Down nodes
 
-Drain events are simulated in a conventional way. Down events are handled pragmatically. If the node is idle when it goes down, it is placed in the down state as expected. When a node goes down while running a job, the simulator searches for a replacement node for that job. If no replacement node can be found, the job is shrunk by one node and a new, single-node job is added to the front of the queue with a runtime equal to the remaining runtime for that job. This maintains adherence to the actual historical node down events while minimizing impacts to the queue.
+Drain events are treated as down events (FD1, #42), so a draining node's running jobs don't finish where they are. Down events are handled pragmatically. If the node is idle when it goes down, it is placed in the down state as expected. When a node goes down while running a job, the simulator searches for a replacement node for that job. If no replacement node can be found, the job is shrunk by one node and a new, single-node job is added to the front of the queue with a runtime equal to the remaining runtime for that job. This maintains adherence to the actual historical node down events while minimizing impacts to the queue.
 
 ### Determinism
 
