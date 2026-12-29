@@ -11,16 +11,11 @@ slurm_conf: "slurm_dump/slurm.conf"
 # No shared
 #considered_partitions: ["bigmem", "bigmem-stdby", "bigmeml", "bigmeml-stdby", "csc", "debug", "debug-stdby", "debug-gpu", "debug-gpu-stdby", "gpu-a100", "gpu-h100", "gpu-h100-stdby", "gpu-h100s", "gpu-h100l", "gpu-hpe", "short", "short-stdby", "standard", "standard-stdby", "long", "long-stdby"]
 
-system: "kestrel"
-
 # No GPU
 considered_partitions: ["bigmem", "bigmem-stdby", "bigmeml", "bigmeml-stdby", "csc", "debug", "debug-stdby", "short", "short-stdby", "standard", "standard-stdby", "long", "long-stdby"]
 
 #approx_excess_assocs: 1200 # normalization factor that is dependent on the total number of associations for fair tree (how many excess associations do we have)
 approx_excess_assocs: 0
-
-hpe_restrictlong_sliding_reservations: ""
-nodes_down_in_blades: False
 
 #bf_max_job_test: 1000 # slurm config parameter
 #bf_window: 5760 # slurm config parameter
@@ -52,7 +47,9 @@ Pdefault: 600            # power per node (W) when a job has no energy data; als
 
 save_interval_steps: 50000
 max_switch_nodes: 256
-impromptu_reservation_names: ["april18-hold", 
+# Names or shell-style patterns ("*repair*": every reservation with "repair" in its name)
+impromptu_reservation_names: ["*repair*",
+                              "april18-hold", 
                               "april-maintenance",
                               "lustre-outage",
                               "multijob",

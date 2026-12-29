@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 from datetime import timedelta
-from collections import namedtuple
+from collections import defaultdict, namedtuple
 import math
 
 import yaml
@@ -88,13 +88,9 @@ defaults = {
     "approx_bf_try_per_sec" : 10, # This is simulator specific (limiting backfilling to approximate CPU limitations)
     "approx_excess_assocs" : 0, # This is simulator specific (see above)
     "bd_threshold" : 60, # This is the threshold used when calculating bounded slowdown
-    "hpe_restrictlong_sliding_reservations" : "", # ARCHER2/HPE-specific sliding maintenance reservation; "" disables.
-                                                  # Values other than ""/"dynamic..." are read as a file path, so the
-                                                  # default must be "" for configs that don't set it.
-    "nodes_down_in_blades" : False, # This is cluster (Lumi?) specific (when a node is down, all nodes in the blade are placed in down state)
     "save_interval_steps" : 50000, # Checkpoint the job history to the output pickle every N simulation steps
-    "system" : "default", # System identifier for node-naming conventions (e.g. default, kestrel)
-    "impromptu_reservation_names" : [], # Reservation names treated as reactive holds (no advance draining)
+    "impromptu_reservation_names" : [], # Reservation names or shell-style patterns (e.g. "*repair*") treated as
+                                        # reactive holds (no advance draining)
     "initialize" : True, # Build an initial running/queued state at sim_start
     "max_switch_nodes" : 256, # Jobs larger than this skip the same-rack (switch) wait
     "Pdefault" : 600, # Default power per node in watts (used when energy data is absent)
@@ -113,16 +109,27 @@ defaults = {
 }
 
 
-# Options that are no longer read. The power-aware priority factor is a
-# site-factor plug-in now (PrioritySiteFactorPlugin, see site_factor.py and
-# plugins/power_site_factor.py; #20). Setting one of these in the YAML is an
-# error, so a config doesn't silently run without the factor it asks for.
-# PriorityWeightPower is not a SLURM option; a slurm.conf that sets it gets
-# a warning.
-removed_options = (
-    "PriorityWeightPower", "power_weight", "power_alpha", "power_beta", "power_gamma",
-    "power_time_boost_start", "power_time_boost_end", "Pmin", "Pmax", "re_fp", "power_model",
-)
+# Options that are no longer read, each with what replaced it. Setting one
+# in the YAML is an error, so a config doesn't silently run without the
+# behaviour it asks for. A slurm.conf that sets one gets a warning
+# (PriorityWeightPower is not a SLURM option).
+_POWER_PLUGIN = (
+    "the power-aware priority factor is a site-factor plug-in "
+    "(PrioritySiteFactorPlugin and PrioritySiteFactorParameters; see the README)"
+)  # #20
+_HPE_MODES = (
+    "the ARCHER2/LUMI sliding-reservation and blade-down modes were removed; "
+    "give a site's reservations and node events in the dumps"
+)  # #21
+removed_options = {
+    **dict.fromkeys((
+        "PriorityWeightPower", "power_weight", "power_alpha", "power_beta", "power_gamma",
+        "power_time_boost_start", "power_time_boost_end", "Pmin", "Pmax", "re_fp", "power_model",
+    ), _POWER_PLUGIN),
+    "system": "node names are read as standard SLURM hostlists on every system",  # #21
+    "hpe_restrictlong_sliding_reservations": _HPE_MODES,
+    "nodes_down_in_blades": _HPE_MODES,
+}
 
 # These are Slurm configurable parameters, but not yet implemented.
 # max_rpc_cnt               # If the number of active threads in the slurmctld daemon is equal to or larger than this value, defer scheduling of jobs.
@@ -184,12 +191,12 @@ def read_slurm_conf_params(slurm_conf):
     entry without a value (e.g. `bf_continue`) is True.
     """
     by_lower = {key.lower(): key for key in defaults}
-    removed = {key.lower() for key in removed_options}
+    removed = {key.lower(): reason for key, reason in removed_options.items()}
     params = {}
     for line in read_slurm_conf(slurm_conf):
         for key, value in line:
             if key.lower() in removed:
-                print(f"Warning: slurm.conf {key} is not read (see PrioritySiteFactorPlugin in the README)")
+                print(f"Warning: slurm.conf {key} is not read: {removed[key.lower()]}")
             if key.lower() == "schedulerparameters":
                 # R7, kept until #27 fixes it in its own measured PR: the
                 # original parser stripped the *characters* of
@@ -219,12 +226,13 @@ def get_config(config_file):
             "Missing mandatory fields {} in config file at {}".format(missing_fields, config_file)
         )
 
-    set_removed = sorted(set(config_dict) & set(removed_options))
-    if set_removed:
+    by_reason = defaultdict(list)
+    for option in sorted(set(config_dict) & set(removed_options)):
+        by_reason[removed_options[option]].append(option)
+    if by_reason:
         raise ValueError(
-            f"Config file {config_file} sets {', '.join(set_removed)}, which are no longer read: "
-            "the power-aware priority factor is a site-factor plug-in "
-            "(PrioritySiteFactorPlugin and PrioritySiteFactorParameters; see the README)"
+            f"Config file {config_file} sets options that are no longer read: "
+            + "; ".join(f"{', '.join(options)} ({reason})" for reason, options in by_reason.items())
         )
 
     # Precedence: YAML > slurm.conf > built-in defaults. Built from a copy, so

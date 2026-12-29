@@ -6,10 +6,6 @@ resv_dump_historic: "../slurm_dump/sreport_resv.csv"
 job_dump: "../slurm_dump/sacct_jobs.csv"
 slurm_conf: "../slurm_dump/slurm.conf"
 
-# This parameter is used to specificy the system being studied, which is necessary
-# to handle system-specific properties such as node-naming conventions.
-system: "default"
-
 # The partitions considered by the simulator. Jobs submitted to other partitions will be ignored.
 considered_partitions: ["debug", "short", "standard", "long", "standby"]
 
@@ -38,19 +34,18 @@ max_switch_wait: 0          # Specifies the maximum time a job can wait for desi
 # Simulator-specific config parameters
 approx_excess_assocs: 0
 approx_bf_try_per_sec : 3
-hpe_restrictlong_sliding_reservations: ""
-nodes_down_in_blades: False
 max_switch_nodes: 256       # This is maximum size of a job that might be constrained by max_switch_wait
 
 # This is the list of reservation names reactively put in place by sysadmins, for instances where 
 # nodes should be held out of the set available for job scheduling such as when a node goes down 
 # and needs to be repaired. These do not cause the nodes to be drained in advance of the reservation time.
+# Each entry is a reservation name or a shell-style pattern ("*" matches any text).
 impromptu_reservation_names: [
                               "multijob",
                               "systemtime-gpu",
                               "systemtime-cpu",
-                              "noderepair"
-                              ] 
+                              "*repair*"
+                              ]
 
 initialize: True # Whether to start the simulator with an intial state at sim_start
 sim_start: '2025-01-01T00:00:00'

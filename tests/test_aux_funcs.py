@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from aux_funcs import job_history_to_df
+from aux_funcs import expand_hostlist, job_history_to_df
 
 
 def test_job_history_to_df_fails_instead_of_dropping_a_job():
@@ -114,3 +114,39 @@ def test_get_sbatch_cli_arg_value_starting_with_dash():
 ])
 def test_expand_array_job_id(job_id, expected):
     assert expand_array_job_id(job_id) == expected
+
+
+# SLURM hostlists (#21): one generic parser for every system's node names,
+# following src/common/hostlist.c.
+
+@pytest.mark.parametrize("hostlist, expected", [
+    ("n1", ["n1"]),
+    ("n[1-3]", ["n1", "n2", "n3"]),
+    ("n[1-2,5],gpu7", ["n1", "n2", "n5", "gpu7"]),
+    # Padded to the width of the range's lower bound, as SLURM does.
+    ("n[08-10]", ["n08", "n09", "n10"]),
+    ("n[8-10]", ["n8", "n9", "n10"]),
+    ("n[001-002]", ["n001", "n002"]),
+    # A suffix after the brackets, and spaces around items.
+    ("r[1-2]-ib, n3", ["r1-ib", "r2-ib", "n3"]),
+    # Several bracket groups: the leftmost varies slowest.
+    ("r[1-2]n[0,2]", ["r1n0", "r1n2", "r2n0", "r2n2"]),
+])
+def test_expand_hostlist(hostlist, expected):
+    assert expand_hostlist(hostlist) == expected
+
+
+def test_expand_hostlist_reads_hpe_cray_names_as_the_kestrel_parser_did():
+    # These names were parsed by a Kestrel-only regex (system: kestrel);
+    # the generic parser gives the same names in the same order.
+    hostlist = "x[1-2,7]c[0]s[5,9]b[0]n[0],x3c0s[5,9]b0n0"
+    expected = [
+        f"x{x}c0s{s}b0n0" for x in (1, 2, 7) for s in (5, 9)
+    ] + ["x3c0s5b0n0", "x3c0s9b0n0"]
+    assert expand_hostlist(hostlist) == expected
+
+
+@pytest.mark.parametrize("hostlist", ["n[3-1]", "n[a-b]", "n[1-2", "n1-2]", "n[--1]"])
+def test_expand_hostlist_rejects_invalid_hostlists(hostlist):
+    with pytest.raises(ValueError):
+        expand_hostlist(hostlist)

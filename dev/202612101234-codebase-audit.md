@@ -1153,6 +1153,14 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     the renewable-energy variant is removed. Power baseline added. Found:
     SLURM recomputes all priority factors once per `PriorityCalcPeriod`,
     while the sim does at sort time. This extends Q6; both are #55.
+  - #21's note (`dev/202612281601-remove-system-specific-code.md`): the
+    S-list items in #21 and C4 are done. Node names are SLURM hostlists
+    (`system` removed); "repair" became a `"*repair*"` pattern in the
+    Kestrel config; the QOS `short` rule, the `00:00:00` user fix, the
+    HPE/LUMI modes and the 39 ARCHER2/LUMI configs are removed. New: NO1
+    (nodes of equal weight are chosen in name order; SLURM uses slurm.conf
+    order, and expands hostlists with three or more groups in a different
+    order); not changed here, issue #57 (tier 2, opened in the #21 review).
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
