@@ -1440,6 +1440,21 @@ class Job:
         return self
 
 
+def remove_job(jobs, job):
+    """
+    Remove job from the list jobs, searching from the end and comparing by
+    identity. list.remove searches from the front and calls Job.__eq__ on
+    every job it passes; the jobs a scheduler starts are the high-priority
+    ones at the end of a queue (B9, #24). A job is in a queue once and no
+    other job has its uniq_id, so this removes what list.remove would.
+    """
+    for i in range(len(jobs) - 1, -1, -1):
+        if jobs[i] is job:
+            del jobs[i]
+            return
+    raise ValueError(f"job {job.jid} is not in the list")
+
+
 def _is_set(value):
     """True unless value is None or a missing value (NaN, NaT)."""
     return value is not None and not pd.isnull(value)

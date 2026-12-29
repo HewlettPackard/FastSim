@@ -29,7 +29,7 @@ import pandas as pd
 
 from config import get_config
 from partition import Partitions
-from job_queue import Queue, JobState, Job
+from job_queue import Queue, JobState, Job, remove_job
 from priority_sorters import MFPrioritySorter
 from site_factor import load_site_factor_plugin
 from fairshare import FairTree
@@ -1447,7 +1447,7 @@ class Controller:
                 self.queue.reservations[job.reservation] if job.reservation else self.queue.queue
             )
             # Remove the job from the relevant queue
-            queue.remove(job)
+            remove_job(queue, job)
             # start the job on the selected nodes
             self._submit(job.start_job(self.time), nodes)
 

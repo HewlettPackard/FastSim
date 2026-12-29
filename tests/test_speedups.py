@@ -4,7 +4,10 @@ import itertools
 import random
 from types import SimpleNamespace
 
+import pytest
+
 from controller import Controller
+from job_queue import remove_job
 from logging_setup import setup_run_logs
 from priority_sorters import MFPrioritySorter
 from sim_inputs import write_inputs
@@ -141,3 +144,14 @@ def test_sort_key_is_bit_for_bit_the_factor_functions():
             queue = list(reversed(jobs))
             sorter.sort(queue, NOW)
             assert queue == sorted(jobs, key=lambda job: reference_key(sorter, job))
+
+
+def test_remove_job_removes_that_job_and_keeps_the_order():
+    # B9: backfill removes started jobs by identity, searching from the end.
+    jobs = [SimpleNamespace(jid=str(i)) for i in range(6)]
+    queue = list(jobs)
+    remove_job(queue, jobs[4])
+    remove_job(queue, jobs[0])
+    assert queue == [jobs[1], jobs[2], jobs[3], jobs[5]]
+    with pytest.raises(ValueError, match="job 4 is not in the list"):
+        remove_job(queue, jobs[4])
