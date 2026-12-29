@@ -223,6 +223,7 @@ Two practical points:
 | `test_slurm_dump_finds_slurm_conf_as_slurm_does` (3 cases) | `--slurm-conf`, `$SLURM_CONF`, `scontrol show config` |
 | `test_slurm_dump_without_a_slurm_conf_is_an_error` | error, nothing written |
 | `test_the_dump_runs_in_the_simulator` | the raw dump loads and runs; open events end at the dump time; the split job is dropped (DR13) |
+| `test_sacctmgr_share_header_gives_real_shares` | SC3: accounts get 40 and 60 shares (1 and 1 without the fix) |
 | `test_no_name_survives` | no `SECRETS` entry in any anonymised file |
 | `test_names_map_the_same_everywhere_and_keep_their_order` | stand-ins consistent across files and sorted like the names; `Share` and `Deleted` kept; `root` kept |
 | `test_submit_lines_keep_only_the_options_fastsim_reads`, `test_rebuilt_submit_lines_parse_the_same` (6 cases) | rebuilt submit lines |
@@ -247,7 +248,7 @@ Two practical points:
 | Kestrel dump anonymised (`--impromptu` with the 33 local config entries, `--supplementary-resv`), both configs run on it with `impromptu_reservation_names: ["*_impromptu"]` | same rows and columns as both baselines. Only `user`, `account`, `name` and `reservation` differ (the last in 19 and 18 rows), each one-to-one with the original values |
 | Anonymiser report on the Kestrel dump | 1,717 users, 605 accounts, 417 reservations (330 impromptu), 481,213 job names, 15,221 event reasons, 635 cancelling user IDs replaced; 0 records dropped; 1 file left out (`.DS_Store`) |
 | Leak check on the anonymised Kestrel dump | every renamed column holds only stand-ins, and every `SubmitLine` only the five options; every real user, account, reservation and cluster name, and the controller hosts, searched as a token in every file: hits only where a partition or QOS name equals a user or reservation name (partition and QOS names are kept) |
-| `python -m pytest` | 191 passed, 1 expected failure (#49) |
+| `python -m pytest` | 192 passed, 1 expected failure (#49) |
 | Data-policy grep on the branch diff, this note and the review page | clean |
 
 All runs used `.venv/bin/python` (pandas 3) from the branch working tree.

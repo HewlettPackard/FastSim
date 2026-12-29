@@ -220,8 +220,8 @@ def raw_dump(raw_dump_once, tmp_path):
     return Path(shutil.copytree(raw_dump_once, tmp_path / "slurm_dump"))
 
 
-def run_dump(dump, tmp_path, impromptu, extra_yaml=""):
-    """Run the simulator on every file of a dump; return the results."""
+def make_controller(dump, tmp_path, impromptu, extra_yaml=""):
+    """A simulator set up on every file of a dump."""
     names = {
         "job_dump": "sacct_jobs.csv", "slurm_conf": "slurm.conf", "assocs_dump": "sacctmgr_assocs.csv",
         "qos_dump": "sacctmgr_qos.csv", "node_events_dump": "sacctmgr_events.csv",
@@ -239,7 +239,12 @@ def run_dump(dump, tmp_path, impromptu, extra_yaml=""):
     config = tmp_path / f"{dump.name}.yaml"
     config.write_text(yaml)
     output = tmp_path / f"{dump.name}.pkl"
-    controller = Controller(str(config), str(output), run_logs=setup_run_logs(output))
+    return Controller(str(config), str(output), run_logs=setup_run_logs(output))
+
+
+def run_dump(dump, tmp_path, impromptu, extra_yaml=""):
+    """Run the simulator on every file of a dump; return the results."""
+    controller = make_controller(dump, tmp_path, impromptu, extra_yaml)
     controller.run_sim()
     return job_history_to_df(controller.job_history).set_index("jid").sort_index()
 
@@ -331,6 +336,14 @@ def test_the_dump_runs_in_the_simulator(raw_dump, tmp_path):
     # Job 102's record is split over lines and the reader drops it
     # (DR13); job 105 excludes n4 and runs.
     assert sorted(results.index) == ["101", "103", "104", "105", "106"]
+
+
+def test_sacctmgr_share_header_gives_real_shares(raw_dump, tmp_path):
+    # SC3: sacctmgr prints the Shares field under the header "Share"; the
+    # loader used to miss it and give every association 1.
+    controller = make_controller(raw_dump, tmp_path, ["*repair*"])
+    accounts = {node.name: node.shares for node in controller.fairtree.levels[1]}
+    assert accounts == {"physics": 40, "chem": 60}
 
 
 # ---- anonymise_dump.py ---------------------------------------------------
