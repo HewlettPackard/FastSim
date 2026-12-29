@@ -17,6 +17,7 @@
 | L5 | `run_sim(max_steps=N)` stopped after N + 1 steps (`step_cnt > max_steps`, with `step_cnt` counted after each step). | `>=`: exactly N steps. |
 | RS3 | `_check_reservations` emptied `bf_queue` twice, once with `clear()` and once with `= []`, under the same test. | Once (`= []`). Nothing else holds the list, so the two were the same. |
 | I2 | The `power_usage` and `predicted_power_usage` docstrings said they were only for terminal output. | They say what the value is (MW, from the running jobs) and that it is written to the power log every step. |
+| I4 (new) | `predicted_power_usage` is 0 at every step without predictions, and NaN for the rest of the run once a job without one starts. | Not fixed here: #60 moves predictions into the power plug-in, which removes this code. |
 | I3 | `_sched_reservations` looked up `resv_end_times[name]`; it holds only because `Queue._clean_reservations` clears names with no record. | The invariant is stated, and a missing name raises a `KeyError` that says what is wrong. Which nodes are used is unchanged (that is R2). |
 | Q11 | The missing-reservation message was a list whose first `{}` was never filled, so it printed the set of names and the count unformatted. Duplicate Job IDs were resolved silently, with a TODO. "evaulation" in a log line. | The message gives both counts. Duplicate Job IDs are explained (below) and counted in a warning. Typo fixed. |
 | F6 | `FairTree.decay_constant_this_traversal` was set and never read; `update_shares` was never called (and wouldn't have set `new_child_usage`, leaving LevelFS stale); `approx_excess_assocs` was documented as trimming associations. | The first two are removed. `approx_excess_assocs` is documented as having no effect and kept for #43 (decided in chat). |
@@ -28,8 +29,9 @@
 | CF4 | README and `default_conf.yaml` had drifted (below). | Both match the code. |
 | Q16 | `_clean_dependencies` never removed a dependency whose job IDs were all outside the trace. | It does, and sets `ignore_in_eval` when the job's reason is `Dependency`. Output change: see Verification. |
 
-New finding: DR15 (`RESIZING` records are read as separate jobs), added to
-#29. Below.
+New findings: DR15 (`RESIZING` records are read as separate jobs), added to
+#29, and I4 (predicted power in the power log), raised in review and moved
+to #60. Both below.
 
 ## Q11: duplicate Job IDs
 
@@ -63,6 +65,35 @@ ID was skipped (already in use, or a `MaxJobId` wrap).
 
 Across all 1,804 heterogeneous rows of the Kestrel trace, no sum equals the
 ID of a non-heterogeneous job. The code keeps the sum and warns if one does.
+
+## I4 (new): predicted power in the power log, moved to #60
+
+Raised in review (2026-12-29): shouldn't predicted power be tracked only
+when predictions are supplied? It isn't, and the partial case is broken:
+
+- **No predictions:** the reader sets every job's `predicted_power` to
+  `None`, `predicted_power * nodes` raises `TypeError`, the controller
+  catches it, and the total stays 0. The power log's `predicted_power_usage`
+  is 0 at every step, which reads as a predicted zero.
+- **Some jobs without a prediction:** the reader left-merges the
+  predictions, so such a job gets NaN. NaN doesn't raise `TypeError`, so when
+  the first one starts the total becomes NaN for the rest of the run. A
+  two-job run with one prediction logged 0.0, 0.001, then NaN.
+
+Both Kestrel configs supply a prediction for every job, so the baselines
+are unaffected, and nothing in the repo reads the column.
+
+A fix was written (track the total only when predictions are given; skip
+jobs without one), and then taken out again. The review asked the larger
+question: everything else in the core emulates SLURM, and in SLURM a
+site-factor plug-in reads whatever outside data it needs, while `slurmctld`
+knows nothing of predictions. FastSim's core merges the prediction files
+into the trace, carries them on `Job`, sums predicted power for the power
+log and writes them to the results. Decided (2026-12-29): the prediction
+files become the plug-in's parameters, the core drops them, and predicted
+power over time is computed in post-processing from the results and the
+prediction file. That removes the code I4 is in, so I4 is fixed there:
+issue #60 (tier 1, output-schema change).
 
 ## DR15 (new): `RESIZING` records
 
