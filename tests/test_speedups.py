@@ -4,9 +4,12 @@ import itertools
 import random
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
+from aux_funcs import split_and_mask_events
 from controller import Controller
+from data_reader import SlurmDataReader
 from job_queue import remove_job
 from logging_setup import setup_run_logs
 from priority_sorters import MFPrioritySorter
@@ -155,3 +158,54 @@ def test_remove_job_removes_that_job_and_keeps_the_order():
     assert queue == [jobs[1], jobs[2], jobs[3], jobs[5]]
     with pytest.raises(ValueError, match="job 4 is not in the list"):
         remove_job(queue, jobs[4])
+
+
+def old_node_schedules(reader, nid, df_events, df_resv):
+    """The per-node filters gather_node_data_from_events_resv_and_conf used before DR10."""
+    down = [[r.TimeStart, r.Duration, r.State, r.Reason]
+            for _, r in df_events.loc[(df_events.Id == nid)].iterrows()]
+    down = reader.merge_adjacent_down_events(down)
+    down.sort(key=lambda schedule: schedule[0], reverse=True)
+    full = [(r.START_TIME, r.END_TIME, r.RESV_NAME, r.IMPROMPTU)
+            for _, r in df_resv.loc[(df_resv.NODELIST == nid)].iterrows()]
+    full = split_and_mask_events(reader.merge_adjacent_reservations(full))
+    return down, [r[:3] for r in full if not r[3]], [r[:3] for r in full if r[3]]
+
+
+def test_node_schedules_are_what_the_per_node_filters_gave(tmp_path):
+    # DR10: one pass over the events and reservations instead of a filter per
+    # node. Rows for a node are out of order, adjacent and overlapping, and
+    # one node has nothing.
+    conf = tmp_path / "slurm.conf"
+    conf.write_text(SLURM_CONF)
+    reader = SlurmDataReader(SimpleNamespace(
+        slurm_conf=str(conf), node_events_dump=None, resv_dump_current=None,
+        resv_dump_historic=None, job_dump=None, qos_dump=None, dump_time=None,
+        impromptu_reservation_names=[],
+    ))
+    t = pd.Timestamp("2024-01-02T00:00:00")
+    hour = pd.Timedelta(hours=1)
+    df_events = pd.DataFrame({
+        "Id": ["n2", "n1", "n2", "n1", "n3"],
+        "TimeStart": [t + 5 * hour, t + 2 * hour, t + 1 * hour, t + 1 * hour, t],
+        "Duration": [hour, hour, 4 * hour, hour, 2 * hour],
+        "State": ["DOWN", "DOWN", "DOWN", "DRAIN", "DOWN"],
+        "Reason": ["a", "b", "c", "d", "e"],
+    })
+    df_resv = pd.DataFrame({
+        "RESV_NAME": ["r1", "r2", "maint", "r1", "r3"],
+        "START_TIME": [t + 3 * hour, t, t + hour, t + 4 * hour, t + 2 * hour],
+        "END_TIME": [t + 4 * hour, t + 2 * hour, t + 5 * hour, t + 6 * hour, t + 3 * hour],
+        "NODELIST": ["n1", "n1", "n2", "n1", "n2"],
+        "IMPROMPTU": [False, False, True, False, False],
+    })
+    nids = {"n1": {"p"}, "n2": {"p"}, "n3": {"p"}, "n4": {"p"}}
+    nid_data = reader.gather_node_data_from_events_resv_and_conf(
+        nids, {nid: 1 for nid in nids}, df_events, df_resv
+    )
+    for nid in nids:
+        down, resv, impromptu = old_node_schedules(reader, nid, df_events, df_resv)
+        assert repr(nid_data[nid]["down_schedule"]) == repr(down)
+        assert repr(nid_data[nid]["resv_schedule"]) == repr(resv)
+        assert repr(nid_data[nid]["impromptu_resv_schedule"]) == repr(impromptu)
+    assert nid_data["n1"]["resv_schedule"] and nid_data["n2"]["impromptu_resv_schedule"]

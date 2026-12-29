@@ -108,6 +108,10 @@ class Partitions:
                 self.partitions_by_name[p_name].add_node(node)
             # Add this Node object to the set of all nodes.
             self.nodes.append(node)
+        # Small weights get priority. Sorted once here rather than on every
+        # add_node (PT2, #24): the keys are unique, so the order is the same.
+        for partition in self.partitions:
+            partition.nodes.sort(key=lambda node: (node.weight, node.nid))
 
         print_and_log(logger, "Using partitions:")
         print_and_log(logger, ' Partition Name | Priority Tier | Priority Weight | # of Nodes Available ')
@@ -206,8 +210,7 @@ class Partition:
         node.partitions.append(self) # Add this partition to the node's list of partitions it is available to
         node.partition_names.append(self.name) # Add the name of this partition to the node's list of partitions it is available to
         self.nodes.append(node) # Add this node to the list of nodes available to this partition
-        # does this still need to be sorted? can it just be a set
-        self.nodes.sort(key=lambda node: (node.weight, node.nid)) # Small weights get priority
+        # Partitions.__init__ sorts self.nodes by (weight, nid) once all nodes are added
 
 
 class Node:

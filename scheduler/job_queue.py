@@ -169,7 +169,7 @@ class Queue:
                 job_row.predicted_runtime,
                 track_qos=True,
                 submit_priority=job_row.SubmitPriority
-            ) for _, job_row in df_jobs.iterrows()
+            ) for job_row in df_jobs.itertuples(index=False)  # not iterrows: Q12, #24
         ]
         self.all_jobs.sort(
             key=lambda job: (job.submit, str(job.jid), str(job.name) if job.name is not None else ""),

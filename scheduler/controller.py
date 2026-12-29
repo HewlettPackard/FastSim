@@ -231,7 +231,7 @@ class Controller:
         """
 
         print_and_log(self.print_log, 'Populating the set of all Users from all jobs in the job trace.'.rjust(100,'.'))
-        active_usrs = sorted({ row.User for _, row in df_jobs.iterrows() })
+        active_usrs = sorted(set(df_jobs.User))
         print_and_log(self.print_log, 'Initializing FairTree.'.rjust(100,'.'))
         # With no assocs dump, build the tree from the trace itself with
         # identical shares for every account and user (real allocation awards

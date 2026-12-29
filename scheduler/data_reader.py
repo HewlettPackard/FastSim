@@ -55,6 +55,11 @@ def option_value(value):
     return value if isinstance(value, str) else None
 
 
+def _column(df, values):
+    """A column for df from a list of per-row values (in df's row order)."""
+    return pd.Series(values, index=df.index)
+
+
 def read_supplementary_reservations(path):
     """
     Read a supplementary reservations file (columns job_id, reservation and,
@@ -461,14 +466,25 @@ class SlurmDataReader:
         # It should contain all Node IDs for all considered partitions (see sim configuration file)
         # and all nodesets (if there are any defined in the slurm.conf file)
         print_and_log(logger, 'Getting Node reservation and down events schedules.')
+        # Each node's events and reservations, in the order of the DataFrames:
+        # one pass over each, rather than a filter per node (DR10, #24).
+        # df_events is a Pandas DataFrame of node events, with each event signaling a time period
+        # where a node is either in the DOWN or DRAIN state
+        events_by_node = defaultdict(list)
+        for nid, *event in zip(
+            df_events.Id, df_events.TimeStart, df_events.Duration, df_events.State, df_events.Reason
+        ):
+            events_by_node[nid].append(event)
+        resv_by_node = defaultdict(list)
+        for nid, *resv in zip(
+            df_resv.NODELIST, df_resv.START_TIME, df_resv.END_TIME, df_resv.RESV_NAME, df_resv.IMPROMPTU
+        ):
+            resv_by_node[nid].append(tuple(resv))
+
         for nid in nid_partitions:
-            # down_schedule is a list of node events for this node
-            down_schedule = []
-            # df_events is a Pandas DataFrame of node events, with each event signaling a time period
-            # where a node is either in the DOWN or DRAIN state
-            for _, row in df_events.loc[(df_events.Id == nid)].iterrows():
-                # Append any node events involving this node to the down_schedule
-                down_schedule.append([row.TimeStart, row.Duration, row.State, row.Reason])
+            # down_schedule is a list of node events for this node:
+            # [TimeStart, Duration, State, Reason]
+            down_schedule = list(events_by_node.get(nid, ()))
 
             # Merge any adjacent down events
             down_schedule = self.merge_adjacent_down_events(down_schedule)
@@ -477,12 +493,8 @@ class SlurmDataReader:
             # This enables popping events from the end of the list.
             down_schedule.sort(key=lambda schedule: schedule[0], reverse=True)
             
-            resv_schedule = []
-            impromptu_resv_schedule = []
-            full_resv_schedule = []
-            
-            for _, row in df_resv.loc[(df_resv.NODELIST == nid)].iterrows():
-                full_resv_schedule.append((row.START_TIME, row.END_TIME, row.RESV_NAME, row.IMPROMPTU))
+            # (START_TIME, END_TIME, RESV_NAME, IMPROMPTU)
+            full_resv_schedule = list(resv_by_node.get(nid, ()))
 
             # Merge adjacent reservations
             full_resv_schedule = self.merge_adjacent_reservations(full_resv_schedule)
@@ -788,9 +800,12 @@ class SlurmDataReader:
         convert_to_raw(df_jobs, "ReqNodes")
 
         # Use Allocated Nodes for "Nodes" unless Allocated Nodes is 0 
-        df_jobs["Nodes"] = df_jobs.apply(
-            lambda row: row.ReqNodes if row.AllocNodes == 0 else row.AllocNodes, axis=1
-        )
+        # (The per-row computations below go over the columns with zip rather
+        # than DataFrame.apply, which builds a Series for every row: #24.)
+        df_jobs["Nodes"] = _column(df_jobs, [
+            req if alloc == 0 else alloc
+            for req, alloc in zip(df_jobs.ReqNodes, df_jobs.AllocNodes)
+        ])
 
 
         print_and_log(logger, 'Getting job power/energy data.')
@@ -808,28 +823,22 @@ class SlurmDataReader:
         # If these anomalous jobs are less than 25% of all jobs...
         if n_energy_anomalies / len(df_jobs) < 0.25:
             # Set ConsumedEnergyRaw of anomalous jobs to to default power per node
-            df_jobs.ConsumedEnergyRaw = df_jobs.apply(
-                lambda row: (
-                    float(row.ConsumedEnergyRaw)
-                    if (
-                        row.ConsumedEnergyRaw == row.ConsumedEnergyRaw and
-                        row.ConsumedEnergyRaw != 0.0 and
-                        row.ConsumedEnergyRaw != ""
-                    )
-                    else float(def_power_per_node * row.AllocNodes * row.Elapsed.total_seconds())
-                ),
-                axis=1
-            )
+            df_jobs.ConsumedEnergyRaw = _column(df_jobs, [
+                (
+                    float(energy)
+                    if energy == energy and energy != 0.0 and energy != ""
+                    else float(def_power_per_node * alloc * elapsed.total_seconds())
+                )
+                for energy, alloc, elapsed in zip(
+                    df_jobs.ConsumedEnergyRaw, df_jobs.AllocNodes, df_jobs.Elapsed
+                )
+            ])
 
             # Calculate the Power consumed by the job (Power = Total Energy Used / Elapsed Time)
-            df_jobs["Power"] = df_jobs.apply(
-                lambda row: (
-                    float(row.ConsumedEnergyRaw) / row.Elapsed.total_seconds()
-                    if row.Elapsed.total_seconds() != 0
-                    else 0.0
-                ),
-                axis=1
-            )
+            df_jobs["Power"] = _column(df_jobs, [
+                float(energy) / elapsed.total_seconds() if elapsed.total_seconds() != 0 else 0.0
+                for energy, elapsed in zip(df_jobs.ConsumedEnergyRaw, df_jobs.Elapsed)
+            ])
 
             # Count jobs where the Power is at least 10 MW as anomalies (because that's probably an erroneous number)
             n_energy_anomalies += len(df_jobs.loc[(df_jobs.Power >= 10000000)])
@@ -842,12 +851,10 @@ class SlurmDataReader:
                 )
 
             # Get the power per node for all jobs
-            df_jobs["TruePowerPerNode"] = df_jobs.apply(
-                lambda row: (
-                    float(row.Power) / float(row.AllocNodes) if row.AllocNodes != 0 else 0.0
-                ),
-                axis=1
-            )
+            df_jobs["TruePowerPerNode"] = _column(df_jobs, [
+                float(power) / float(alloc) if alloc != 0 else 0.0
+                for power, alloc in zip(df_jobs.Power, df_jobs.AllocNodes)
+            ])
 
         else: # If energy anomalies represent more than 25% of all jobs...
             print_and_log(logger, 
@@ -891,9 +898,10 @@ class SlurmDataReader:
             # ReservationArg is NaN, which is truthy, so the supplementary
             # reservation is never used. Fixing it changes the schedule, so
             # it lands separately as a tier-2 change.
-            df_jobs["ReservationArg"] = df_jobs[["ReservationArg", "reservation"]].apply(lambda row: 
-                                                                                        row.ReservationArg if row.ReservationArg else
-                                                                                            row.reservation if row.reservation else None, axis=1)
+            df_jobs["ReservationArg"] = _column(df_jobs, [
+                arg if arg else supplementary_name if supplementary_name else None
+                for arg, supplementary_name in zip(df_jobs.ReservationArg, df_jobs.reservation)
+            ])
             df_jobs.drop(columns='reservation', inplace=True)
 
         # Store the option columns as Python objects: the option's string, or
@@ -907,9 +915,10 @@ class SlurmDataReader:
         
         # If no nodes were allocated, the job was cancelled before it started
         # Set this column equal to the length of time between submission and cancellation
-        df_jobs["Cancelled"] = df_jobs.apply(
-            lambda row: None if row.AllocNodes != 0 else row.End - row.Submit, axis=1
-        )
+        df_jobs["Cancelled"] = _column(df_jobs, [
+            None if alloc != 0 else end - submit
+            for alloc, end, submit in zip(df_jobs.AllocNodes, df_jobs.End, df_jobs.Submit)
+        ])
 
         # Convert JobIDs to strings
         df_jobs.JobID = df_jobs.JobID.apply(lambda row: str(row))
