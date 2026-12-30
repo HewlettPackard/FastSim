@@ -15,6 +15,14 @@ predicted power per node, depending on the time of day:
 The preference is in [0, 1] and the site factor is `max_points` times it.
 Power is normalised to [0, 1] over [p_min, p_max] (W per node, clamped).
 
+The predictions are the plug-in's own input, as a SLURM site-factor plug-in
+reads any outside data itself (#60): two pickles, each with a `job_array_id`
+column (the trace's JobID, e.g. 1234567 or 1234567_3) and a `predicted_power`
+(W per node) or `predicted_runtime` (s) column. A job is looked up by
+`job.trace_jid`, so a job split off when a node goes down (resub_*) gets its
+original job's predictions. Relative paths are read from the repo root, as
+the plug-in path is.
+
 Every job gets a value. If a job has no predicted power, the plug-in uses
 the mean measured power per node of the jobs that ended in the last
 `fallback_window_hours` (weighted by node-seconds), or `fallback_power`
@@ -25,6 +33,8 @@ Config:
 
     PrioritySiteFactorPlugin: plugins/power_site_factor.py
     PrioritySiteFactorParameters:
+      predicted_power: power_data/predicted_power.pkl
+      predicted_runtime: power_data/predicted_runtime.pkl
       max_points: 764730000
       p_min: 0
       p_max: 800
@@ -33,14 +43,18 @@ Config:
       boost_end: 15
       fallback_window_hours: 24   # optional (default 24)
       fallback_power: 600         # optional (default: the config's Pdefault)
-
-It needs the `predicted_power` and `predicted_runtime` inputs.
 """
 from collections import deque
 from datetime import timedelta
 import math
+from pathlib import Path
 
-REQUIRED = ("max_points", "p_min", "p_max", "alpha", "boost_start", "boost_end")
+import pandas as pd
+
+from site_factor import REPO_ROOT
+
+PREDICTIONS = ("predicted_power", "predicted_runtime")
+REQUIRED = PREDICTIONS + ("max_points", "p_min", "p_max", "alpha", "boost_start", "boost_end")
 OPTIONAL = ("fallback_window_hours", "fallback_power")
 
 
@@ -52,6 +66,28 @@ def _number(name, value):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"power_site_factor: {name} must be a number, not {value!r}")
     return float(value)
+
+
+def load_predictions(name, path):
+    """
+    Read a prediction pickle into {job ID as text: value}.
+
+    IDs are matched as text: a trace read by pandas can hold both int and
+    str JobIDs (#19, DR6).
+    """
+    path = Path(path)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    if not path.is_file():
+        raise FileNotFoundError(f"power_site_factor: {name}: no file at {path}")
+    df = pd.read_pickle(path)
+    missing = [column for column in ("job_array_id", name) if column not in df.columns]
+    if missing:
+        raise ValueError(f"power_site_factor: {name}: {path} has no {', '.join(missing)} column")
+    ids = df["job_array_id"].astype(str)
+    if ids.duplicated().any():
+        raise ValueError(f"power_site_factor: {name}: {path} lists a job more than once")
+    return dict(zip(ids, df[name].tolist()))
 
 
 def _known(value):
@@ -67,16 +103,14 @@ class PowerSiteFactor:
         missing = [name for name in REQUIRED if name not in parameters]
         if missing:
             raise ValueError(f"power_site_factor: missing parameters {', '.join(missing)}")
-        for name in ("predicted_power", "predicted_runtime"):
-            if not getattr(config, name, None):
-                raise ValueError(f"power_site_factor needs the {name} input; the config does not set it")
-
         self.max_points = _number("max_points", parameters["max_points"])
         self.p_min = _number("p_min", parameters["p_min"])
         self.p_max = _number("p_max", parameters["p_max"])
         self.alpha = _number("alpha", parameters["alpha"])
         self.boost_start = _number("boost_start", parameters["boost_start"])
         self.boost_end = _number("boost_end", parameters["boost_end"])
+        self.predicted_power = load_predictions("predicted_power", parameters["predicted_power"])
+        self.predicted_runtime = load_predictions("predicted_runtime", parameters["predicted_runtime"])
         window_hours = _number("fallback_window_hours", parameters.get("fallback_window_hours", 24))
         self.default_power = _number("fallback_power", parameters.get("fallback_power", config.Pdefault))
 
@@ -116,11 +150,13 @@ class PowerSiteFactor:
             job.site_factor = self._site_factor(job, now)
 
     def _site_factor(self, job, now):
-        power = job.predicted_power if _known(job.predicted_power) else self.fallback_power
-        runtime = (
-            job.predicted_runtime if _known(job.predicted_runtime)
-            else job.reqtime.total_seconds()
-        )
+        jid = str(job.trace_jid)
+        power = self.predicted_power.get(jid)
+        if not _known(power):
+            power = self.fallback_power
+        runtime = self.predicted_runtime.get(jid)
+        if not _known(runtime):
+            runtime = job.reqtime.total_seconds()
 
         norm_power = (power - self.p_min) / (self.p_max - self.p_min)
         norm_power = max(0.0, min(norm_power, 1.0))

@@ -691,7 +691,7 @@ class SlurmDataReader:
 
     def get_cleaned_job_df(self, considered_partitions, def_power_per_node, 
                            sim_start, sim_end, initialize=False,
-                           supplementary_resv=None, predicted_power=None, predicted_runtime=None
+                           supplementary_resv=None
                            ):
         df_jobs = pd.read_csv(self.job_dump, sep='|', encoding='ISO-8859-1')
 
@@ -980,28 +980,6 @@ class SlurmDataReader:
         #     axis=1
         # )
         # df_jobs = df_jobs.loc[(df_jobs.Submit <= max_submit)]
-
-        # Merging predicted power and runtime data, if available
-        if predicted_power and predicted_runtime:
-            # The predicted power and runtime files must contain columns job_array_id and predicted_power/runtime
-            # job_array_id is of the form JJJJJJJ or JJJJJJJ_A, where 'J' is the Job ID, and 'A' is the array position
-            # for array jobs. This format matches the format used in the df_jobs dataframe.
-            predicted_power_df = pd.read_pickle(predicted_power)
-            merged_df = pd.merge(left=df_jobs, right=predicted_power_df[['job_array_id','predicted_power']], 
-                                how='left', left_on='JobID', right_on='job_array_id')
-
-            print(f'Found {len(merged_df[merged_df.predicted_power.isna()])} jobs with no predicted power.')
-
-            predicted_runtime_df = pd.read_pickle(predicted_runtime)
-            merged_df = pd.merge(left=merged_df, right=predicted_runtime_df[['job_array_id','predicted_runtime']], 
-                                how='left', left_on='JobID', right_on='job_array_id')
-            
-            print(f'Found {len(merged_df[merged_df.predicted_runtime.isna()])} jobs with no predicted runtime.')
-
-            df_jobs = merged_df.reset_index()
-        else:
-            df_jobs["predicted_power"] = None
-            df_jobs["predicted_runtime"] = None
 
         print_and_log(logger, 'Finished initializing jobs data.')
 

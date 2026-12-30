@@ -36,7 +36,9 @@ for the node a multi-node job lost when it shrank). From them:
 - ``compare_df``: one row per trace job, trace and simulated side by side;
 - ``summary``: per cohort, for the trace and the sim, the number of jobs,
   how many had not started by ``sim_end``, and waits counted up to
-  ``sim_end`` (``window_summary``; also printed at the end of a run).
+  ``sim_end`` (``window_summary``; also printed at the end of a run);
+- with ``--predicted-power``, the sim's predicted power over time, from its
+  segments and the power plug-in's prediction file (#60).
 
 Every frame has a ``cohort`` (#26, PP3):
 
@@ -193,7 +195,9 @@ def window_wait(submit, start, cohort, sim_start, sim_end):
 def prepare_jobs_df(jobs_df: pd.DataFrame, sim_start: pd.Timestamp) -> pd.DataFrame:
     """
     Return a copy of the results with ``root_jid`` and ``cohort`` added, and
-    the initial-state jobs' real times restored.
+    the initial-state jobs' real times restored. ``root_jid`` is the results'
+    ``trace_jid``, or for results without it, found from the names
+    (``root_jid()``).
 
     Initial-state jobs are the trace jobs with a ``submit_priority`` (their
     real submit; data_reader.py sets it for them only). Their submit is
@@ -213,8 +217,13 @@ def prepare_jobs_df(jobs_df: pd.DataFrame, sim_start: pd.Timestamp) -> pd.DataFr
     _ensure_td(df, ["runtime", "reqtime"])
 
     resub = _is_resub(df["jid"])
-    roots = set(df.loc[~resub, "jid"].astype(str))
-    df["root_jid"] = [root_jid(jid, roots) for jid in df["jid"]]
+    if "trace_jid" in df.columns:
+        # The simulator records it (#60)
+        df["root_jid"] = df["trace_jid"].astype(str)
+    else:
+        # Results from before #60: from the resub_* names
+        roots = set(df.loc[~resub, "jid"].astype(str))
+        df["root_jid"] = [root_jid(jid, roots) for jid in df["jid"]]
 
     if "submit_priority" in df.columns:
         initial = ~resub & df["submit_priority"].notna()
@@ -353,6 +362,42 @@ def build_sim_segments_df(jobs_df: pd.DataFrame) -> pd.DataFrame:
     return out.sort_values(["start", "jid"], kind="stable").reset_index(drop=True)
 
 
+def read_predicted_power(path) -> pd.Series:
+    """
+    Read a predicted-power pickle (the power plug-in's ``predicted_power``
+    parameter: columns ``job_array_id`` and ``predicted_power``, W per node)
+    into a Series of predicted power indexed by job ID as text.
+    """
+    df = pd.read_pickle(path)
+    return pd.Series(df["predicted_power"].to_numpy(), index=df["job_array_id"].astype(str))
+
+
+def build_predicted_power_df(sim_segments_df: pd.DataFrame, predicted_power: pd.Series):
+    """
+    The sim's predicted power over time (#60): at each segment start and end,
+    the sum over running segments of the trace job's predicted power per node
+    times the segment's node count, in MW (``predicted_power_usage``, as the
+    power log had it before #60). One row per time it changes.
+
+    Returns the frame and the number of trace jobs left out because they have
+    no prediction (missing or NaN).
+    """
+    watts = sim_segments_df["root_jid"].astype(str).map(predicted_power)
+    known = watts.notna()
+    segments = sim_segments_df[known]
+    mw = (watts[known] * segments["nodes"] / 1e6).to_numpy()
+    events = pd.DataFrame({
+        "time": pd.concat([segments["start"], segments["end"]], ignore_index=True),
+        "delta": list(mw) + list(-mw),
+    })
+    # Events at the same time are summed first, so the series doesn't
+    # depend on their order (as in plotting's power figures).
+    series = events.groupby("time")["delta"].sum().cumsum()
+    out = pd.DataFrame({"time": series.index, "predicted_power_usage": series.to_numpy()})
+    missing = sim_segments_df.loc[~known, "root_jid"].nunique()
+    return out, missing
+
+
 def build_compare_df(true_jobs_df: pd.DataFrame, sim_jobs_df: pd.DataFrame) -> pd.DataFrame:
     """
     One row per trace job: its trace and simulated times side by side.
@@ -462,6 +507,7 @@ def run(
     results_fp: Path,
     out_root: Path | None = None,
     bd_threshold: pd.Timedelta = DEFAULT_BD_THRESHOLD,
+    predicted_power_fp: Path | None = None,
 ) -> Path:
     """Post-process a results pickle; return the directory the outputs went to.
 
@@ -470,7 +516,9 @@ def run(
     ``jobs_df_processed.pkl`` (the results with ``root_jid``, ``cohort`` and
     the initial-state jobs' real times), ``true_jobs_df.pkl``,
     ``sim_jobs_df.pkl``, ``sim_segments_df.pkl``, ``compare_df.pkl`` and
-    ``summary.csv``. ``sim_start`` and ``sim_end`` must be the run's own.
+    ``summary.csv``, and with ``predicted_power_fp``, ``sim_predicted_power.csv``
+    (``build_predicted_power_df``). ``sim_start`` and ``sim_end`` must be the
+    run's own.
     """
     sim_start, sim_end = pd.Timestamp(sim_start), pd.Timestamp(sim_end)
     jobs_df = prepare_jobs_df(pd.read_pickle(results_fp), sim_start)
@@ -492,6 +540,10 @@ def run(
     sim_segments_df.to_pickle(out_dir / "sim_segments_df.pkl")
     compare_df.to_pickle(out_dir / "compare_df.pkl")
     summary.to_csv(out_dir / "summary.csv")
+    if predicted_power_fp:
+        predicted, missing = build_predicted_power_df(sim_segments_df, read_predicted_power(predicted_power_fp))
+        predicted.to_csv(out_dir / "sim_predicted_power.csv", index=False)
+        print(f"Predicted power over time: {missing} jobs without a predicted power left out")
 
     print(format_summary(summary))
     print(f"Saved dataframes to: {out_dir.resolve()}")
@@ -515,6 +567,11 @@ def parse_args(argv=None):
         "--bd-threshold", type=float, default=DEFAULT_BD_THRESHOLD.total_seconds() / 60,
         help="shortest runtime, in minutes, bounded slowdown divides by (the config's bd_threshold; default 60)",
     )
+    p.add_argument(
+        "--predicted-power",
+        help="the power plug-in's predicted_power pickle; writes the sim's predicted power over time "
+        "(sim_predicted_power.csv)",
+    )
     return p.parse_args(argv)
 
 
@@ -528,7 +585,7 @@ def main(argv=None) -> int:
         raise FileNotFoundError(f"Input results file not found: {results_fp}")
 
     run(sim_start=sim_start, sim_end=sim_end, results_fp=results_fp, out_root=args.out_root,
-        bd_threshold=pd.Timedelta(minutes=args.bd_threshold))
+        bd_threshold=pd.Timedelta(minutes=args.bd_threshold), predicted_power_fp=args.predicted_power)
     return 0
 
 

@@ -107,7 +107,7 @@ class Controller:
             self._power_log_file = open(self.power_log_fp, mode='a', newline='')
             self._power_log_writer = csv.writer(self._power_log_file)
             if write_header:
-                self._power_log_writer.writerow(["time", "power_usage", "predicted_power_usage"])
+                self._power_log_writer.writerow(["time", "power_usage"])
         else:
             self._power_log_file = None
             self._power_log_writer = None
@@ -136,8 +136,6 @@ class Controller:
                                                       self.config.sim_end, 
                                                       self.config.initialize,
                                                       supplementary_resv=getattr(self.config, "supplementary_resv", None),
-                                                      predicted_power=getattr(self.config, "predicted_power", None),
-                                                      predicted_runtime=getattr(self.config, "predicted_runtime", None),
                                                       )
         """
         Get a cleaned dataframe of jobs from the job trace in sacct_jobs.csv
@@ -506,12 +504,6 @@ class Controller:
         every step, so it is the quantity power experiments read.
         """
 
-        self.predicted_power_usage = 0
-        """
-        The cluster's current predicted power (MW), from the jobs' predicted
-        power. Written to the power log next to power_usage.
-        """
-
         
         self.total_energy = 0.0
         """
@@ -878,11 +870,6 @@ class Controller:
 
         # Update the current power usage by the cluster
         self.power_usage += job.true_node_power * job.nodes / 1e+6
-
-        try:
-            self.predicted_power_usage += job.predicted_power * job.nodes / 1e+6
-        except TypeError:
-            pass  # no predicted power for this job
         # self.total_energy += (
         #     job.true_node_power * job.nodes * job.runtime.total_seconds() / 1e+9
         # )
@@ -927,11 +914,6 @@ class Controller:
 
         # Remove this job's power usage from the total cluster power usage
         self.power_usage -= job.true_node_power * job.nodes / 1e+6
-
-        try:
-            self.predicted_power_usage -= job.predicted_power * job.nodes / 1e+6
-        except TypeError:
-            pass  # no predicted power for this job
 
         # Add this job's energy usage to the total energy used by the cluster
         self.total_energy += (
@@ -1905,9 +1887,8 @@ class Controller:
                         cancelled=None,
                         nodelist_arg='',
                         exclude_arg='',
-                        predicted_power=job.predicted_power,
-                        predicted_runtime=job.predicted_runtime,
                         track_qos=False,
+                        trace_jid=job.trace_jid,
                     )
                     new_job.dependency       = job.dependency
                     new_job.assoc            = job.assoc
@@ -2112,7 +2093,7 @@ class Controller:
         # Keep tz info if it exists; otherwise it will be tz-naive
         t_str = self.time.isoformat()
 
-        self._power_log_writer.writerow([t_str, self.power_usage, self.predicted_power_usage])
+        self._power_log_writer.writerow([t_str, self.power_usage])
         # Flush so the log survives a crash and stays tail-able mid-run
         self._power_log_file.flush()
 
@@ -2170,8 +2151,8 @@ class Controller:
         header.add_row(
             f"Step: [white]{self.step_cnt:,}[/] • Time: [white]{self.time}[/]",
             ("Scheduled: [white]{:,}[/] • Backfilled: [white]{:,}[/] • "
-            "Power: [white]{:.4f} MW[/] • Pred: [white]{:.4f} MW[/]").format(
-                self.sched_main_num, self.sched_backfill_num, self.power_usage, self.predicted_power_usage
+            "Power: [white]{:.4f} MW[/]").format(
+                self.sched_main_num, self.sched_backfill_num, self.power_usage
             )
         )
         console.print(Panel(header, border_style="cyan"))

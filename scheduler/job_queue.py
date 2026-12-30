@@ -165,8 +165,6 @@ class Queue:
                 job_row.Cancelled, 
                 job_row.NodelistArg, 
                 job_row.ExcludeArg,
-                job_row.predicted_power,
-                job_row.predicted_runtime,
                 track_qos=True,
                 submit_priority=job_row.SubmitPriority
             ) for job_row in df_jobs.itertuples(index=False)  # not iterrows: Q12, #24
@@ -1091,8 +1089,8 @@ class Job:
     def __init__(
         self, jid, submit : datetime, max_switch_wait, nodes, runtime : timedelta, reqtime: timedelta, node_power,
         true_node_power, true_job_start, user, account, qos, partition, partition_qos, dependency_arg, name,
-        reason, reservation_arg, begin_arg, cancelled, nodelist_arg, exclude_arg, predicted_power, predicted_runtime,
-        track_qos=True, submit_priority=None
+        reason, reservation_arg, begin_arg, cancelled, nodelist_arg, exclude_arg,
+        track_qos=True, submit_priority=None, trace_jid=None
     ):
         """
         Initialize the job with data from the job row, including arguments extracted
@@ -1123,6 +1121,9 @@ class Job:
         - nodelist_arg: the nodes requested by this job, as described in the submit line, if present
         - exclude_arg: the nodes to exclude when allocating resources for this job, as described in the submit line, if present
         - track_qos: whether to track this job for QOS limits.
+        - submit_priority: the job's trace submit, for a job queued or running at sim start.
+        - trace_jid: the trace job whose work this job carries; defaults to jid. A job split off
+                     when a node goes down (resub_*) gives its parent's.
         """
         # self.uniq_id = hash((jid, submit))
         # Stable 64-bit uid from jid|submit
@@ -1130,13 +1131,18 @@ class Job:
             hashlib.blake2b(f"{jid}|{submit}".encode(), digest_size=8).digest(), "big"
         )
         self.jid = jid
+        self.trace_jid = jid if trace_jid is None else trace_jid
+        """
+        The job ID in the trace whose work this job carries: jid for a trace
+        job, and the original job's ID for a job split off when a node goes
+        down (resub_*). In SLURM a requeued job keeps its ID; this is the ID a
+        site-factor plug-in looks the job up by (#60).
+        """
         self.nodes = nodes
         self.runtime = runtime
         self.reqtime = reqtime
         self.node_power = node_power
-        self.true_node_power = true_node_power        
-        self.predicted_power = predicted_power    
-        self.predicted_runtime = predicted_runtime
+        self.true_node_power = true_node_power
         self.true_submit = submit
         self.submit = submit
         """

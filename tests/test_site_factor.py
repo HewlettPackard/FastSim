@@ -1,8 +1,10 @@
 """Site-factor plug-ins (#20): the loader, the config checks and the power plug-in."""
 from datetime import datetime, timedelta
 import math
+import os
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from config import get_config
@@ -20,20 +22,31 @@ def config(**fields):
     return SimpleNamespace(**fields)
 
 
-def power_plugin(**parameters):
+def predictions(tmp_path, name, values):
+    """Write a prediction pickle ({job ID: value}) as the plug-in reads it; return its path."""
+    path = tmp_path / f"{name}.pkl"
+    pd.DataFrame({"job_array_id": list(values), name: list(values.values())}).to_pickle(path)
+    return str(path)
+
+
+def power_parameters(tmp_path, power=None, runtime=None, **parameters):
+    return {
+        "predicted_power": predictions(tmp_path, "predicted_power", power or {}),
+        "predicted_runtime": predictions(tmp_path, "predicted_runtime", runtime or {}),
+        **POWER_PARAMETERS, **parameters,
+    }
+
+
+def power_plugin(tmp_path, power=None, runtime=None, **parameters):
+    """The power plug-in, with power ({job ID: W per node}) and runtime ({job ID: s}) predictions."""
     return load_site_factor_plugin(config(
         PrioritySiteFactorPlugin=POWER_PLUGIN,
-        PrioritySiteFactorParameters={**POWER_PARAMETERS, **parameters},
-        predicted_power="power.pkl", predicted_runtime="runtime.pkl",
+        PrioritySiteFactorParameters=power_parameters(tmp_path, power, runtime, **parameters),
     ))
 
 
-def pending(power, runtime_h, reqtime_h=4):
-    return SimpleNamespace(
-        predicted_power=power,
-        predicted_runtime=None if runtime_h is None else runtime_h * 3600,
-        reqtime=timedelta(hours=reqtime_h),
-    )
+def pending(trace_jid="J", reqtime_h=4):
+    return SimpleNamespace(trace_jid=trace_jid, reqtime=timedelta(hours=reqtime_h))
 
 
 def ended(start, end, nodes, power):
@@ -53,7 +66,7 @@ def test_parameters_without_a_plugin_are_an_error():
 
 def test_a_relative_plugin_path_is_read_from_the_repo_root(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)  # not from the working directory
-    assert power_plugin() is not None
+    assert power_plugin(tmp_path) is not None
     assert (REPO_ROOT / POWER_PLUGIN).is_file()
 
 
@@ -107,26 +120,61 @@ def test_slurm_conf_priority_weight_power_is_not_read(tmp_path, capsys):
 
 # The power plug-in
 
-def test_the_power_plugin_checks_its_parameters():
+def test_the_power_plugin_checks_its_parameters(tmp_path):
     with pytest.raises(ValueError, match="unknown parameters beta"):
-        power_plugin(beta=2)
+        power_plugin(tmp_path, beta=2)
     with pytest.raises(ValueError, match="p_max must be greater"):
-        power_plugin(p_max=0)
+        power_plugin(tmp_path, p_max=0)
     with pytest.raises(ValueError, match="boost_start <= boost_end"):
-        power_plugin(boost_start=16)
+        power_plugin(tmp_path, boost_start=16)
     with pytest.raises(ValueError, match="max_points must be a number"):
-        power_plugin(max_points="lots")
-    with pytest.raises(ValueError, match="missing parameters alpha"):
-        load_site_factor_plugin(config(
+        power_plugin(tmp_path, max_points="lots")
+    for name in ("alpha", "predicted_runtime"):
+        parameters = power_parameters(tmp_path)
+        del parameters[name]
+        with pytest.raises(ValueError, match=f"missing parameters {name}"):
+            load_site_factor_plugin(config(
+                PrioritySiteFactorPlugin=POWER_PLUGIN, PrioritySiteFactorParameters=parameters,
+            ))
+
+
+def test_the_power_plugin_checks_its_prediction_files(tmp_path):
+    def load(**files):
+        return load_site_factor_plugin(config(
             PrioritySiteFactorPlugin=POWER_PLUGIN,
-            PrioritySiteFactorParameters={k: v for k, v in POWER_PARAMETERS.items() if k != "alpha"},
-            predicted_power="p", predicted_runtime="r",
+            PrioritySiteFactorParameters={**power_parameters(tmp_path), **files},
         ))
-    with pytest.raises(ValueError, match="needs the predicted_runtime input"):
-        load_site_factor_plugin(config(
-            PrioritySiteFactorPlugin=POWER_PLUGIN, PrioritySiteFactorParameters=POWER_PARAMETERS,
-            predicted_power="p",
-        ))
+
+    with pytest.raises(FileNotFoundError, match="predicted_power: no file at"):
+        load(predicted_power=str(tmp_path / "none.pkl"))
+    wrong = tmp_path / "wrong.pkl"
+    pd.DataFrame({"job_array_id": ["1"], "power": [1.0]}).to_pickle(wrong)
+    with pytest.raises(ValueError, match="has no predicted_power column"):
+        load(predicted_power=str(wrong))
+    twice = tmp_path / "twice.pkl"
+    pd.DataFrame({"job_array_id": ["1", "1"], "predicted_runtime": [1.0, 2.0]}).to_pickle(twice)
+    with pytest.raises(ValueError, match="lists a job more than once"):
+        load(predicted_runtime=str(twice))
+
+
+def test_relative_prediction_paths_are_read_from_the_repo_root(tmp_path, monkeypatch):
+    parameters = power_parameters(tmp_path, {"J": 600}, {"J": 3600})
+    parameters["predicted_power"] = os.path.relpath(parameters["predicted_power"], REPO_ROOT)
+    monkeypatch.chdir(tmp_path / "..")  # not from the working directory
+    plugin = load_site_factor_plugin(config(
+        PrioritySiteFactorPlugin=POWER_PLUGIN, PrioritySiteFactorParameters=parameters,
+    ))
+    assert math.isclose(plugin.set(pending(), datetime(2024, 1, 2, 3)), 750)
+
+
+def test_jobs_are_looked_up_by_trace_jid_as_text(tmp_path):
+    # A job split off when a node goes down (resub_*) carries its original
+    # job's trace_jid, so it gets that job's predictions (#60). IDs are
+    # matched as text, whatever type the prediction file holds them as.
+    plugin = power_plugin(tmp_path, {123: 600, "7_2": 200}, {123: 3600, "7_2": 3600})
+    now = datetime(2024, 1, 2, 3)
+    assert math.isclose(plugin.set(SimpleNamespace(jid="resub_123", trace_jid="123", reqtime=timedelta(hours=4)), now), 750)
+    assert math.isclose(plugin.set(pending("7_2"), now), 250)
 
 
 @pytest.mark.parametrize("hour, power, runtime_h, expected", [
@@ -136,16 +184,17 @@ def test_the_power_plugin_checks_its_parameters():
     (14, 600, 2, 0.25 * 250 + 0.75 * 750),  # lead-in, half the run after 15:00: (1/2)^2 blend
     (14, 900, 1, 1000),      # above p_max: clamped
 ])
-def test_the_power_rule(hour, power, runtime_h, expected):
-    plugin = power_plugin()
+def test_the_power_rule(tmp_path, hour, power, runtime_h, expected):
+    plugin = power_plugin(tmp_path, {"J": power}, {"J": runtime_h * 3600})
     now = datetime(2024, 1, 2, hour)
-    assert math.isclose(plugin.set(pending(power, runtime_h), now), expected)
+    assert math.isclose(plugin.set(pending(), now), expected)
 
 
-def test_a_job_without_a_prediction_gets_the_recent_mean_power():
-    plugin = power_plugin()
+@pytest.mark.parametrize("power", [{"J": float("nan")}, {}])  # NaN, or not in the file
+def test_a_job_without_a_prediction_gets_the_recent_mean_power(tmp_path, power):
+    plugin = power_plugin(tmp_path, power, {"J": 3600})
     now = datetime(2024, 1, 2, 3)
-    no_power = pending(float("nan"), 1)
+    no_power = pending()
     # Before any job has ended: fallback_power, which defaults to Pdefault
     assert math.isclose(plugin.set(no_power, now), 1000 * 600 / 800)
 
@@ -167,11 +216,12 @@ def test_a_job_without_a_prediction_gets_the_recent_mean_power():
     assert math.isclose(no_power.site_factor, 1000 * 600 / 800)
 
 
-def test_a_job_without_a_runtime_prediction_uses_its_time_limit():
-    plugin = power_plugin()
+@pytest.mark.parametrize("runtime", [{"J": float("nan")}, {}])  # NaN, or not in the file
+def test_a_job_without_a_runtime_prediction_uses_its_time_limit(tmp_path, runtime):
+    plugin = power_plugin(tmp_path, {"J": 600}, runtime)
     now = datetime(2024, 1, 2, 14)
     # Time limit 2 h: half of it after 15:00, as in test_the_power_rule
-    assert math.isclose(plugin.set(pending(600, None, reqtime_h=2), now), 0.25 * 250 + 0.75 * 750)
+    assert math.isclose(plugin.set(pending(reqtime_h=2), now), 0.25 * 250 + 0.75 * 750)
 
 
 # End to end
