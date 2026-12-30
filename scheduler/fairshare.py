@@ -21,6 +21,7 @@
 # SOFTWARE.
 
 import os
+from collections import defaultdict
 
 import pandas as pd
 import numpy as np
@@ -641,13 +642,22 @@ class FairTree:
         # No user associations have been removed
         # usr_assocs_removed = 0
 
+        # The association rows by parent and, for user rows, by account, in
+        # the DataFrame's order: one pass, rather than a filter of the whole
+        # DataFrame per account (F7, #24).
+        rows_by_parent, user_rows_by_account = defaultdict(list), defaultdict(list)
+        for _, row in assoc_df.iterrows():
+            rows_by_parent[row.ParentName].append(row)
+            if pd.notna(row.User):
+                user_rows_by_account[row.Account].append(row)
+
         while level_nodes: # While there are nodes at the current level
             next_level_nodes = [] # Create an empty list for nodes at the next level
 
             for node in level_nodes: # For each node at this level
                 # Add accounts to the tree
                 # Filter the associations dataframe to include only rows where the association Parent is this Node
-                for _, child_row in assoc_df.loc[(assoc_df.ParentName == node.name)].iterrows(): 
+                for child_row in rows_by_parent.get(node.name, ()):
                     # Create an Account with Account(name, shares, initial_usage)
                     acc = Account(child_row.Account, child_row.Shares, 0.0)
 
@@ -662,9 +672,7 @@ class FairTree:
 
                     # Add users to the tree
                     # Filter the associations DataFrame to include rows with the same Account and a value for User
-                    for _, usr_row in (
-                        assoc_df.loc[(assoc_df.Account == acc.name) & (assoc_df.User.notna())].iterrows()
-                    ):
+                    for usr_row in user_rows_by_account.get(acc.name, ()):
                         # Don't add this user if the user never submitted a job and
                         # we have not yet removed enough associations to meet the approximate
                         # number of excess associations (again, this is a simulator-specific 

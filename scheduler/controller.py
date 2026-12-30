@@ -29,7 +29,7 @@ import pandas as pd
 
 from config import get_config
 from partition import Partitions
-from job_queue import Queue, JobState, Job
+from job_queue import Queue, JobState, Job, remove_job
 from priority_sorters import MFPrioritySorter
 from site_factor import load_site_factor_plugin
 from fairshare import FairTree
@@ -231,7 +231,7 @@ class Controller:
         """
 
         print_and_log(self.print_log, 'Populating the set of all Users from all jobs in the job trace.'.rjust(100,'.'))
-        active_usrs = sorted({ row.User for _, row in df_jobs.iterrows() })
+        active_usrs = sorted(set(df_jobs.User))
         print_and_log(self.print_log, 'Initializing FairTree.'.rjust(100,'.'))
         # With no assocs dump, build the tree from the trace itself with
         # identical shares for every account and user (real allocation awards
@@ -726,17 +726,21 @@ class Controller:
                 stopped_early = True
                 break
 
+            # Planned nodes are those the backfill scheduler holds for a later
+            # start that are still free; idle nodes are the other free nodes.
+            # Count them, rather than build the idle set over every node each
+            # step (#24).
             self.planned_nodes = set(node for node in self.planned_nodes if node.free)
-            self.idle_nodes = set(node for node in self.partitions.nodes if node.free and node not in self.planned_nodes)
+            idle_nodes = self.partitions.free_node_count - len(self.planned_nodes)
 
             print((f"Running Nodes: {self.running_nodes:4d} " +
                    f"Down Nodes: {len(self.down_nodes):4d} " +
                    f"Planned Nodes: {len(self.planned_nodes):4d} " +
-                   f"Idle Nodes: {len(self.idle_nodes):4d} " +
+                   f"Idle Nodes: {idle_nodes:4d} " +
                    f"Step: {self.step_cnt} " +
                    f"Time: {self.time.strftime('%Y-%m-%d %H:%M:%S')} "), end='\r')
             
-            self.sreport_log.info(f"{self.time},{self.running_nodes},{len(self.down_nodes)},{len(self.planned_nodes)},{len(self.idle_nodes)}")
+            self.sreport_log.info(f"{self.time},{self.running_nodes},{len(self.down_nodes)},{len(self.planned_nodes)},{idle_nodes}")
 
             # Checkpoint every interval (only when there is a results path)
             if self.results_filepath and self.step_cnt % self.config.save_interval_steps == 0:
@@ -1014,12 +1018,11 @@ class Controller:
             for job in reversed(res_queue):
                 i_job -= 1
 
-                # Stop trying to schedule jobs if we have exceeded the sched_depth limit
+                # Stop trying to schedule jobs if we have exceeded the sched_depth limit.
+                # The condition stays true for the rest of the queue, and nothing
+                # before it has an effect, so stop here (RS2, #24).
                 if self.num_sched_test_step >= sched_depth:
-                    continue
-                    # There's no point in continuing this loop, since the above condition
-                    # will be true in all subsequent iterations, so let's break -KM
-                    # break
+                    break
                 self.num_sched_test_step += 1
 
                 # If this job should be held due to reaching QOS limits, skip it
@@ -1443,7 +1446,7 @@ class Controller:
                 self.queue.reservations[job.reservation] if job.reservation else self.queue.queue
             )
             # Remove the job from the relevant queue
-            queue.remove(job)
+            remove_job(queue, job)
             # start the job on the selected nodes
             self._submit(job.start_job(self.time), nodes)
 

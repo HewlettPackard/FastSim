@@ -169,7 +169,7 @@ class Queue:
                 job_row.predicted_runtime,
                 track_qos=True,
                 submit_priority=job_row.SubmitPriority
-            ) for _, job_row in df_jobs.iterrows()
+            ) for job_row in df_jobs.itertuples(index=False)  # not iterrows: Q12, #24
         ]
         self.all_jobs.sort(
             key=lambda job: (job.submit, str(job.jid), str(job.name) if job.name is not None else ""),
@@ -1438,6 +1438,21 @@ class Job:
             else:
                 self.launch_time = time
         return self
+
+
+def remove_job(jobs, job):
+    """
+    Remove job from the list jobs, searching from the end and comparing by
+    identity. list.remove searches from the front and calls Job.__eq__ on
+    every job it passes; the jobs a scheduler starts are the high-priority
+    ones at the end of a queue (B9, #24). A job is in a queue once and no
+    other job has its uniq_id, so this removes what list.remove would.
+    """
+    for i in range(len(jobs) - 1, -1, -1):
+        if jobs[i] is job:
+            del jobs[i]
+            return
+    raise ValueError(f"job {job.jid} is not in the list")
 
 
 def _is_set(value):

@@ -40,3 +40,19 @@ def test_hours_round_trip():
     t = pd.Series(pd.to_datetime(["2024-09-01 00:00:01", "2024-09-03 13:45:00"]))
     hours = t.dt.as_unit("s").astype("int64") / 3600
     assert list(_hours_to_datetime(hours)) == list(t)
+
+
+def test_wait_events_count_each_node_of_a_job():
+    # PL2 (#24): a job counts once per node. Job a (2 nodes) waits 01-05,
+    # b 02-06, c 03-04. At 03:00 the queue holds a twice and b: mean
+    # submit 01:20, so the mean wait is 1h40 (1.5 h if a counted once).
+    # The index repeats a label, which a label-based repeat would get wrong.
+    df = pd.DataFrame({
+        "submit": pd.to_datetime(["2024-01-02 01:00", "2024-01-02 02:00", "2024-01-02 03:00"]),
+        "start": pd.to_datetime(["2024-01-02 05:00", "2024-01-02 06:00", "2024-01-02 04:00"]),
+        "nodes": [2, 1, 1],
+    }, index=[7, 7, 8])
+    events = compute_wait_event_df(df)
+    wait = dict(zip(_hours_to_datetime(events.time), events.avg_wait))
+    assert wait[pd.Timestamp("2024-01-02 03:00")] == pytest.approx(5 / 3)
+    assert wait[pd.Timestamp("2024-01-02 04:00")] == pytest.approx(4 - 4 / 3)

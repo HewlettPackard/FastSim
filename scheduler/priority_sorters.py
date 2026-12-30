@@ -97,7 +97,8 @@ class MFPrioritySorter:
         """
         Populate the list of priority factors. Each of item of this list
         is a function that is used to calculate the specified priority 
-        factor for a single job.
+        factor for a single job. They define the priority; sort() computes
+        the same terms inline (see _sort_key).
         """
         if size_weight:
             self.priority_factors.append(self._size_priority)
@@ -124,27 +125,63 @@ class MFPrioritySorter:
         - The unique job ID
         """
         self.time = time
-        if self.no_partition_priority_tiers:
-            queue.sort(
-                key=lambda job: (
-                    # Note: the square brackets in the sum() seem unnecessary, but end up cutting down
-                    # the time by 20-30%, and this sum() expression amounts to a large proportion of sim time.
-                    sum([priority_calc(job) for priority_calc in self.priority_factors]),
-                    self.time - job.submit,
-                    job.uniq_id
-                )
-            )
-            return
+        queue.sort(key=self._sort_key())
 
-        queue.sort(
-            key=lambda job: (
-                self._partition_priority_tier(job),
-                sum([priority_calc(job) for priority_calc in self.priority_factors]),
-                self.time - job.submit,
-                job.uniq_id
-            )
-        )
-        return
+    def _sort_key(self):
+        """
+        The key sort() uses: (partition PriorityTier, unless every partition
+        has the same one; the multifactor priority; time waited; uniq_id).
+
+        The priority is the sum of the terms of self.priority_factors, in the
+        same order and with the same values and types, so it is bit for bit
+        what those functions give (sum() of floats is compensated in Python
+        3.12, so the list and its order matter). The terms are computed
+        inline rather than by a call per factor, and the fairshare term is
+        computed once per association: it can't change during a sort (P3,
+        #24). The partition and QOS terms are cheaper to compute than to look
+        up, since Partition and QOS hash in Python.
+        """
+        time = self.time
+        factors = self.priority_factors
+        use_size = self._size_priority in factors
+        use_age = self._age_priority in factors
+        use_fairshare = self._fairshare_priority in factors
+        use_partition = self._partition_priority in factors
+        use_qos = self._qos_priority in factors
+        use_site = self._site_priority in factors
+        size_weight, age_weight, max_age = self.size_weight, self.age_weight, self.max_age
+        fairshare_weight, assocs = self.fairshare_weight, self.fairtree.assocs
+        partition_weight, qos_weight = self.partition_weight, self.qos_weight
+        fairshare_terms = {}
+        with_tier = not self.no_partition_priority_tiers
+
+        def key(job):
+            terms = []
+            if use_size:
+                terms.append(min(job.nodes / 256, 1) * size_weight)
+            if use_age:
+                terms.append(
+                    min((time - job.launch_time).total_seconds() / max_age, 1) * age_weight
+                )
+            if use_fairshare:
+                assoc = job.assoc
+                term = fairshare_terms.get(assoc)
+                if term is None:
+                    term = fairshare_terms[assoc] = (
+                        assocs[assoc].fairshare_factor * fairshare_weight
+                    )
+                terms.append(term)
+            if use_partition:
+                terms.append(job.partition.priority_weight * partition_weight)
+            if use_qos:
+                terms.append(job.qos.priority * qos_weight)
+            if use_site:
+                terms.append(job.site_factor)
+            if with_tier:
+                return (job.partition.priority_tier, sum(terms), time - job.submit, job.uniq_id)
+            return (sum(terms), time - job.submit, job.uniq_id)
+
+        return key
     
     def _partition_priority_tier(self, job):
         """
