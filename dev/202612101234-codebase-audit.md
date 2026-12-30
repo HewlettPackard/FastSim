@@ -1201,6 +1201,18 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     is held by two jobs at once on either baseline; every one of phase 2's
     1,040 pairs involves a job with node changes. Left for #26: per-segment
     node sets for shrunk jobs in post-processing.
+  - #26's note (`dev/202612292345-post-processing-metrics.md`): PP1, PP2,
+    PP3, M1 and Q8′ done, with #29's window-truncated waits and
+    not-started counts (design agreed 2026-12-29, comment on #26).
+    Post-processing now has one row per trace job (`sim_jobs_df`), a new
+    `sim_segments_df` (node sets from `node_changes`), a `cohort` column,
+    `window_wait_time`/`started_by_end`, and `window_summary` (printed at
+    the end of a run, saved as `summary.csv`). Simulator results and run
+    logs identical on both baselines. New: before, `compare_df` compared
+    each shrunk job's splinter with the trace job (8 and 31 jobs), and two
+    shrunk jobs running at start lost their pre-window node use. The 512
+    `ignore_in_eval` jobs queued at start are all `ReqNodeNotAvail`. #29
+    only has to write unstarted jobs out; the metrics already count them.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
