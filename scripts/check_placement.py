@@ -16,40 +16,20 @@ Usage:
 start to end, as a check had to before `node_changes` existed; swapped jobs
 then show as overlaps.
 
-Needs pandas only. Exits 0 if no node is held twice, 1 otherwise (listing
+Needs pandas only (node_intervals is in scheduler/post_process.py). Exits 0 if no node is held twice, 1 otherwise (listing
 up to 10 overlaps), 2 if the results have no `node_changes` column.
 """
 import argparse
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scheduler"))
+from post_process import node_intervals  # noqa: E402  (used by the tests too)
+
 EXAMPLES = 10
-
-
-def node_intervals(start, end, assigned_nodes, node_changes):
-    """
-    Return [(node, held_from, held_to)] for every node the job held.
-
-    The job's first nodes are its final nodes with the changes undone, last
-    change first.
-    """
-    nodes = set(assigned_nodes)
-    for _, removed, added in reversed(node_changes):
-        if added is not None:
-            nodes.discard(added)
-        nodes.add(removed)
-
-    held = {node: start for node in nodes}
-    intervals = []
-    for time, removed, added in node_changes:
-        time = pd.Timestamp(time)
-        intervals.append((removed, held.pop(removed), time))
-        if added is not None:
-            held[added] = time
-    intervals.extend((node, held_from, end) for node, held_from in held.items())
-    return intervals
 
 
 def overlaps(df, ignore_changes=False):

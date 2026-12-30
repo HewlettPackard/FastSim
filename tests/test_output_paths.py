@@ -12,7 +12,8 @@ from sim_inputs import job, write_inputs
 
 SIM_START, SIM_END = "2024-01-02T00:00:00", "2024-01-03T00:00:00"
 REPO = Path(__file__).resolve().parent.parent
-OUTPUTS = {"jobs_df_processed.pkl", "true_jobs_df.pkl", "sim_jobs_df.pkl", "compare_df.pkl"}
+OUTPUTS = {"jobs_df_processed.pkl", "true_jobs_df.pkl", "sim_jobs_df.pkl", "sim_segments_df.pkl",
+           "compare_df.pkl", "summary.csv"}
 
 
 def results_pickle(tmp_path):
@@ -79,7 +80,7 @@ def test_post_process_cli_out_root(tmp_path, monkeypatch):
 def stub_plotting(monkeypatch):
     """Skip loading and drawing; record the figure directory main() uses."""
     used = {}
-    monkeypatch.setattr(plotting, "load_pickled_results", lambda results_dir: (None, None, None))
+    monkeypatch.setattr(plotting, "load_pickled_results", lambda results_dir: (None,) * 4)
     monkeypatch.setattr(plotting, "run_all_plots", lambda *args: used.setdefault("fig_dir", args[-1]))
     return used
 
