@@ -1193,6 +1193,14 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     PRs, since it restructures the same code (2026-12-29). New: the
     dependency re-test every step (4.2% of the profile) is #62 (tier 1,
     after #24).
+  - #25's note (`dev/202612292221-node-changes-and-held-submit.md`): OUT1
+    and Q8 done (design agreed 2026-12-29, comment on #25). New output
+    columns `node_changes` (swaps and shrinks) and `resubmit` (QOS
+    submit-hold release); `submit` stays the trace submit. Every old column
+    identical on both baselines. New `scripts/check_placement.py`: no node
+    is held by two jobs at once on either baseline; every one of phase 2's
+    1,040 pairs involves a job with node changes. Left for #26: per-segment
+    node sets for shrunk jobs in post-processing.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
