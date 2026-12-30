@@ -1213,6 +1213,18 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     shrunk jobs running at start lost their pre-window node use. The 512
     `ignore_in_eval` jobs queued at start are all `ReqNodeNotAvail`. #29
     only has to write unstarted jobs out; the metrics already count them.
+  - #60's note (`dev/202612301410-predictions-in-power-plugin.md`): the
+    job predictions move from the core into the power plug-in's
+    parameters (design agreed 2026-12-30, comment on #60), as a SLURM
+    site-factor plug-in reads its own data. I4 is fixed by removing the
+    controller's predicted total. Results lose `predicted_power`/
+    `predicted_runtime` and gain `trace_jid` (the trace job a `resub_*`
+    job's work belongs to; the plug-in looks jobs up by it); the power log
+    loses `predicted_power_usage`, now `post_process.py --predicted-power`.
+    Every other column, schedule and `site_factor` included, identical on
+    both baselines. The post-processed series matches the old logged total
+    except #30's shrink leak (7.36 / 23.32 kW at the end), so R3 drifts the
+    old predicted column as it does `power_usage`.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
