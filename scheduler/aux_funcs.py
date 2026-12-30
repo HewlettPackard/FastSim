@@ -64,8 +64,8 @@ def job_history_to_df(job_history):
     list/tuple/dict of them), so a results file loads without `scheduler/`
     importable. Object-valued fields are converted: qos/partition to names,
     state to its JobState name, dependency to the dependency string as
-    submitted, assigned_nodes to a sorted list of node IDs, and timeline
-    timestamps to strings; the assoc reference is dropped. A TypeError is
+    submitted, assigned_nodes to a sorted list of node IDs, and timeline,
+    node-change and wait-history timestamps to strings; the assoc reference is dropped. A TypeError is
     raised if any other field would carry a live object.
 
     Used by both the periodic checkpoint and the final save so the two cannot
@@ -91,6 +91,8 @@ def job_history_to_df(job_history):
                 job_dict[key] = [(str(ts), cnt) for ts, cnt in value]
             elif key == 'wait_history':
                 job_dict[key] = [(str(ts), reason) for ts, reason in value]
+            elif key == 'node_changes':
+                job_dict[key] = [(str(ts), removed, added) for ts, removed, added in value]
             else:
                 job_dict[key] = value
         jobs.append(job_dict)

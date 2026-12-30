@@ -1139,6 +1139,16 @@ class Job:
         self.predicted_runtime = predicted_runtime
         self.true_submit = submit
         self.submit = submit
+        """
+        When this job was submitted: its submit time in the trace. It is not
+        changed when the job is released from a QOS submit hold (#25, Q8).
+        """
+        self.resubmit = None
+        """
+        When this job was resubmitted after a QOS submit hold, or None if it
+        was never held. SLURM rejects a submit over a submit limit; the sim
+        models the user resubmitting as soon as the limit allows (#25, Q8).
+        """
         self.max_switch_wait_time = self.submit + max_switch_wait
         self.true_job_start = true_job_start
         self.user = user
@@ -1246,7 +1256,16 @@ class Job:
         available replacement node. If it can't find a replacement node, a new single node job
         is created and added to the queue, and the job is shrunk by 1 node. This maintains
         strict adherence to node down events.
-        """   
+        """
+
+        self.node_changes = []
+        """
+        The changes to this job's nodes while it ran, in event order, as
+        (time, removed node ID, added node ID or None): a node that went down
+        under the job was swapped for a free one, or removed when the job
+        shrank. With the final assigned_nodes this gives the job's nodes at
+        any time (#25, OUT1).
+        """
 
         self.wait_history = []
         """
@@ -1305,14 +1324,23 @@ class Job:
         Returns: this job
         """
         if time is not None:
-            self.submit = time
+            self.resubmit = time
         self.partition_qos.job_submitted(self)
 
         # If a job was cancelled (it has 0 Allocated Nodes)
         # then cancelled_t = end time - submit time
         if self.cancelled_t is not None:
-            self.cancel = self.submit + self.cancelled_t
+            self.cancel = self.last_submit + self.cancelled_t
         return self
+
+    @property
+    def last_submit(self):
+        """
+        This job's latest submission: its resubmission if it was released
+        from a QOS submit hold, else its submit. Ordering and the cancel time
+        count from it, as they would for a resubmitted job in SLURM (#25, Q8).
+        """
+        return self.submit if self.resubmit is None else self.resubmit
 
     def submit_order(self):
         """
@@ -1321,7 +1349,7 @@ class Job:
         their real submit time in submit_priority; a job released from a
         QOS submit hold counts from its release (its resubmission).
         """
-        submit = self.submit_priority if _is_set(self.submit_priority) else self.submit
+        submit = self.submit_priority if _is_set(self.submit_priority) else self.last_submit
         head, _, task = str(self.jid).partition("_")
         try:
             jid_order = (0, int(head), int(task) if task else -1, "")
