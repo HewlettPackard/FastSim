@@ -501,7 +501,8 @@ In offline mode, FastSim writes a pickle (Pandas DataFrame) containing the simul
 
 - `jid`, `user`, `account`, `name`
 - `submit`, `start`, `end`, `runtime`, `reqtime`
-- `nodes`, `assigned_nodes`
+- `resubmit` (for jobs held at a QOS submit limit)
+- `nodes`, `assigned_nodes`, `node_changes`
 - `partition`, `qos`, `partition_qos`
 - `reason`, `state`, `cancel`, `cancelled_t`
 - `wait_history` (timestamps + reasons)
@@ -525,6 +526,11 @@ Representations of fields that are objects inside the simulator:
 | `assigned_nodes` | sorted list of node IDs |
 | `partition`, `qos`, `partition_qos` | names |
 | `wait_history`, `node_timeline` | lists of `(timestamp string, value)` tuples |
+| `node_changes` | list of `(timestamp string, removed node ID, added node ID or None)` tuples, one per change to a running job's nodes; empty for most jobs |
+
+`submit` is the job's submit time in the trace. SLURM rejects a submit over a QOS or association submit limit; the simulator instead holds the job and resubmits it as soon as the limit allows, at `resubmit` (missing, i.e. `None` or `NaT`, if the job was never held). Waits measured from `submit` include that hold.
+
+When a node goes down under a running job, the simulator swaps in a free node (`(time, down node, replacement)` in `node_changes`) or, with none free, shrinks the job (`(time, down node, None)`; `node_timeline` records the new count) or ends a one-node job and resubmits the rest of its work as `resub_<jid>`. SLURM would kill or requeue the job, so these are simulator-only records. A job's nodes at any time are its final `assigned_nodes` with its later changes undone; `scripts/check_placement.py` uses this to check that no node is held by two jobs at once.
 
 Text columns are stored as Python objects, with `None` for a missing value, whichever pandas version wrote the file. Association objects are not serialized. Results written before this format (issue #8) embedded simulator objects and still need `scheduler/` importable to load.
 
