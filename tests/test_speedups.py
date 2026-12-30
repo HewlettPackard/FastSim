@@ -101,11 +101,11 @@ NOW = datetime.datetime(2024, 1, 10)
 
 
 def reference_key(sorter, job):
-    """The key sort() used before #24."""
+    """The key sort() used before #24 (its submit is last_submit since #25)."""
     priority = sum([factor(job) for factor in sorter.priority_factors])
     if sorter.no_partition_priority_tiers:
-        return (priority, sorter.time - job.submit, job.uniq_id)
-    return (sorter._partition_priority_tier(job), priority, sorter.time - job.submit, job.uniq_id)
+        return (priority, sorter.time - job.last_submit, job.uniq_id)
+    return (sorter._partition_priority_tier(job), priority, sorter.time - job.last_submit, job.uniq_id)
 
 
 def fake_jobs(n, seed):
@@ -120,7 +120,7 @@ def fake_jobs(n, seed):
         jobs.append(SimpleNamespace(
             nodes=rng.choice([1, 2, 255, 256, 600]), assoc=rng.choice(sorted(assocs)),
             partition=rng.choice(partitions), qos=rng.choice(qos),
-            launch_time=NOW - waited, submit=NOW - waited - datetime.timedelta(seconds=rng.randint(0, 99)),
+            launch_time=NOW - waited, last_submit=NOW - waited - datetime.timedelta(seconds=rng.randint(0, 99)),
             uniq_id=i, site_factor=rng.choice([0, 7, 1234567, rng.random()]),
         ))
     return SimpleNamespace(assocs=assocs), jobs

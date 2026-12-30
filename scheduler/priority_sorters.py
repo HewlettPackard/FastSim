@@ -121,7 +121,8 @@ class MFPrioritySorter:
 
         Otherwise, sort by the following factors (in order):
         - Multifactor Priority
-        - The time elapsed since the job was submitted (how long it has been waiting)
+        - The time elapsed since the job was last submitted (its resubmission, if it
+          was released from a QOS submit hold: Job.last_submit)
         - The unique job ID
         """
         self.time = time
@@ -178,8 +179,8 @@ class MFPrioritySorter:
             if use_site:
                 terms.append(job.site_factor)
             if with_tier:
-                return (job.partition.priority_tier, sum(terms), time - job.submit, job.uniq_id)
-            return (sum(terms), time - job.submit, job.uniq_id)
+                return (job.partition.priority_tier, sum(terms), time - job.last_submit, job.uniq_id)
+            return (sum(terms), time - job.last_submit, job.uniq_id)
 
         return key
     
