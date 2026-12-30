@@ -1248,6 +1248,15 @@ class Job:
         strict adherence to node down events.
         """   
 
+        self.node_changes = []
+        """
+        The changes to this job's nodes while it ran, in event order, as
+        (time, removed node ID, added node ID or None): a node that went down
+        under the job was swapped for a free one, or removed when the job
+        shrank. With the final assigned_nodes this gives the job's nodes at
+        any time (#25, OUT1).
+        """
+
         self.wait_history = []
         """
         Track the reasons this job was skipped by the scheduler during its time in the queue.

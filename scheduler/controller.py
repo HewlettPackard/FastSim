@@ -1856,6 +1856,7 @@ class Controller:
                     replacement.interval_times[0] = job.endlimit
                     self.partitions.add_free_block(replacement)
                     job.assign_node(replacement)
+                    job.node_changes.append((self.time, node.nid, replacement.nid))
 
                 # No replacement available
                 else:
@@ -1869,6 +1870,7 @@ class Controller:
 
                         # Record shrink in job node timeline
                         job.node_timeline.append((self.time, job.nodes))
+                        job.node_changes.append((self.time, node.nid, None))
 
                         new_jid = f"resub_{job.jid}_{node.nid}"
                     else:
