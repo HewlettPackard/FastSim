@@ -88,8 +88,9 @@ def test_post_processing_still_reads_results_from_before_trace_jid(tmp_path):
 
 def test_the_power_plugin_gives_a_split_off_job_its_original_jobs_prediction(tmp_path):
     # The plug-in looks jobs up by trace_jid: resub_1_n1's site factor is
-    # job 1's (600 W of 800: 750 of 1000 points before boost_start).
-    pd.DataFrame({"job_array_id": ["1"], "predicted_power": [600.0]}).to_pickle(tmp_path / "power.pkl")
+    # job 1's (400 W of 800: 500 of 1000 points before boost_start; not the
+    # 600 W fallback, so a failed lookup shows).
+    pd.DataFrame({"job_array_id": ["1"], "predicted_power": [400.0]}).to_pickle(tmp_path / "power.pkl")
     pd.DataFrame({"job_array_id": ["1"], "predicted_runtime": [7200.0]}).to_pickle(tmp_path / "runtime.pkl")
     results = run_sim(
         tmp_path, TWO_NODES, [trace("1", "01:00:00", "01:00:00", "03:00:00", 2)],
@@ -103,8 +104,8 @@ def test_the_power_plugin_gives_a_split_off_job_its_original_jobs_prediction(tmp
             "  boost_start: 5\n  boost_end: 15\n"
         ),
     )
-    assert math.isclose(results.loc["resub_1_n1", "site_factor"], 750)
-    assert math.isclose(results.loc["1", "site_factor"], 750)
+    assert math.isclose(results.loc["resub_1_n1", "site_factor"], 500)
+    assert math.isclose(results.loc["1", "site_factor"], 500)
 
 
 # --- Predicted power over time -----------------------------------------------------

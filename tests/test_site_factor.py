@@ -171,9 +171,10 @@ def test_jobs_are_looked_up_by_trace_jid_as_text(tmp_path):
     # A job split off when a node goes down (resub_*) carries its original
     # job's trace_jid, so it gets that job's predictions (#60). IDs are
     # matched as text, whatever type the prediction file holds them as.
-    plugin = power_plugin(tmp_path, {123: 600, "7_2": 200}, {123: 3600, "7_2": 3600})
+    # (400 W, not the 600 W fallback, so a failed lookup shows.)
+    plugin = power_plugin(tmp_path, {123: 400, "7_2": 200}, {123: 3600, "7_2": 3600})
     now = datetime(2024, 1, 2, 3)
-    assert math.isclose(plugin.set(SimpleNamespace(jid="resub_123", trace_jid="123", reqtime=timedelta(hours=4)), now), 750)
+    assert math.isclose(plugin.set(SimpleNamespace(jid="resub_123", trace_jid="123", reqtime=timedelta(hours=4)), now), 500)
     assert math.isclose(plugin.set(pending("7_2"), now), 250)
 
 
