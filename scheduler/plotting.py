@@ -24,7 +24,10 @@
 Plot driver script
 
 It loads pickled DataFrames produced by the post-processing step:
-  true_jobs_df.pkl, sim_jobs_df.pkl, compare_df.pkl
+  true_jobs_df.pkl, sim_jobs_df.pkl, sim_segments_df.pkl, compare_df.pkl
+Waits come from the per-job frames, without the jobs running at sim start
+(they have no wait in the window); the sim's node use, power and queue come
+from its segments (#26).
 and saves all figures to <repo>/figures/<name of the results directory>/ (change
 the root with --fig-root).
 """
@@ -268,21 +271,24 @@ def _mk_bucket(wait_h: float):
     hi = int(10 ** (p + 1))
     return (p, f"{lo}–{hi} h")
 
-def _agg_mean_wait_from_compare(comp_df: pd.DataFrame, group_col: str) -> pd.DataFrame:
+def _agg_mean_wait_from_compare(comp_df: pd.DataFrame, group_col: str,
+                                wait_cols=("true_wait_time", "sim_wait_time")) -> pd.DataFrame:
     """
     From compare_df: compute mean true and sim wait (hours) per group_col,
-    and return long-form with columns: [group_col, wait_h, data]
+    from the (true, sim) wait columns in wait_cols, and return long-form
+    with columns: [group_col, wait_h, data]
     """
     if comp_df.empty:
         return pd.DataFrame(columns=[group_col, "wait_h", "data"])
 
     comp_df = comp_df.copy()
-    for c in ("true_wait_time", "sim_wait_time"):
+    true_col, sim_col = wait_cols
+    for c in wait_cols:
         comp_df[c] = pd.to_numeric(comp_df[c], errors="coerce")
 
     g = comp_df.groupby(group_col, dropna=False)
-    mean_true = (g["true_wait_time"].mean() / 3600.0).rename("Ground Truth")
-    mean_sim  = (g["sim_wait_time"].mean()  / 3600.0).rename("FastSim")
+    mean_true = (g[true_col].mean() / 3600.0).rename("Ground Truth")
+    mean_sim  = (g[sim_col].mean()  / 3600.0).rename("FastSim")
 
     wide = pd.concat([mean_true, mean_sim], axis=1)
     wide.index = wide.index.astype(str)  # stable categorical labels
@@ -309,9 +315,11 @@ def plot_mean_wait_by_orders_one_figure(
     panel_height_in: float = 6.0,     # height (inches) for each subplot
     dpi: int = 300,
     palette: dict | None = None,
+    wait_cols=("true_wait_time", "sim_wait_time"),
 ):
     """
-    Build mean waits from compare_df per `group_col`, bucket by order-of-magnitude,
+    Build mean waits from compare_df per `group_col` (from the (true, sim)
+    columns in `wait_cols`), bucket by order-of-magnitude,
     and render ONE figure with side-by-side subplots (one per bucket). Each subplot's
     width scales with its number of bars so bar width is visually constant across panels.
     """
@@ -331,7 +339,7 @@ def plot_mean_wait_by_orders_one_figure(
     # Aggregate mean waits (hours) and keep selected groups
     data = _agg_mean_wait_from_compare(
         compare_df[compare_df[group_col].astype(str).isin(groups)].copy(),
-        group_col=group_col
+        group_col=group_col, wait_cols=wait_cols
     )
     if data.empty:
         print(f"[plot] No data to plot for '{group_col}'.")
@@ -478,6 +486,33 @@ def _queue_series(
     out = out.set_index("time").sort_index()
     return out
 
+def _node_count_spans(segments: pd.DataFrame) -> pd.DataFrame:
+    """
+    The sim's segments joined across swaps: one row per stretch of a job or
+    resub_* piece during which its node count did not change. A swap
+    changes which nodes a job holds, not how many, so node use and power
+    need no event there.
+    """
+    seg = segments.sort_values(["jid", "start"], kind="stable")
+    new_span = ((seg["jid"] != seg["jid"].shift()) | (seg["nodes"] != seg["nodes"].shift())
+                | (seg["start"] != seg["end"].shift()))
+    spans = seg.groupby(new_span.cumsum(), sort=False).agg(
+        jid=("jid", "first"), partition=("partition", "first"), nodes=("nodes", "first"),
+        node_power=("node_power", "first"), start=("start", "first"), end=("end", "last"),
+    )
+    return spans.reset_index(drop=True)
+
+
+def _queue_entries(segments: pd.DataFrame) -> pd.DataFrame:
+    """
+    Each simulated job and resub_* piece once, as it waited on the sim's
+    queue: its submit, first start, starting node count and work
+    (``runtime``, also as ``runtime_orig``), from its first segment.
+    """
+    first = segments.sort_values(["jid", "start"], kind="stable").drop_duplicates("jid")
+    return first.assign(runtime_orig=first["runtime"]).reset_index(drop=True)
+
+
 # -----------------------------
 # Plotter
 # -----------------------------
@@ -597,14 +632,31 @@ def save_fig(fig_dir: Path, fig_num: int, fig=None, title_text=None, extra_suffi
 # ---------- core run ----------
 def run_all_plots(true_jobs_df: pd.DataFrame,
                   sim_jobs_df: pd.DataFrame,
+                  sim_segments_df: pd.DataFrame,
                   compare_df: pd.DataFrame,
                   sim_start: pd.Timestamp,
                   sim_end: pd.Timestamp,
                   fig_dir: Path):
-    """Generate and save the full plot suite to fig_dir."""
+    """
+    Generate and save the full plot suite to fig_dir.
+
+    The wait figures (1-7) use the per-job frames without the jobs running
+    at sim start, which have no wait in the window; 4-7 use the waits
+    counted up to sim_end (``window_wait_time``). The sim's node use and
+    power (8, 9, 15, 17) and its queue (11-14, 16) come from its segments:
+    a shrunk job counts the nodes it had at each time, and a resub_* piece
+    is on the queue and on its node as it was in the sim.
+    """
+    def waiting(df):
+        return df[df["cohort"] != "running_at_start"]
+    true_waiting, sim_waiting, compare_waiting = waiting(true_jobs_df), waiting(sim_jobs_df), waiting(compare_df)
+    window_waits = ("true_window_wait_time", "sim_window_wait_time")
+    sim_spans = _node_count_spans(sim_segments_df)
+    sim_queue = _queue_entries(sim_segments_df)
+
     print(" 1) Average Wait Time Over Time — Overall")
-    true_event_df = compute_wait_event_df(true_jobs_df)
-    sim_event_df  = compute_wait_event_df(sim_jobs_df)
+    true_event_df = compute_wait_event_df(true_waiting)
+    sim_event_df  = compute_wait_event_df(sim_waiting)
     _title = fig_title("Average Wait Time Over Time — Overall", 1)
     plot_wait_time_over_time(true_event_df, sim_event_df, sim_start, sim_end, title=_title)
     save_fig(fig_dir, 1, title_text=_title)
@@ -612,7 +664,7 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
 
     print(" 2) Average Wait Time Over Time — By Partition")
     _title = fig_title("Average Wait Time Over Time — By Partition", 2)
-    _ = plot_wait_time_by(true_jobs_df, sim_jobs_df, by='partition', sim_start=sim_start, sim_end=sim_end, fig_num=2, fig_dir=fig_dir)
+    _ = plot_wait_time_by(true_waiting, sim_waiting, by='partition', sim_start=sim_start, sim_end=sim_end, fig_num=2, fig_dir=fig_dir)
     # plt.gcf().suptitle(_title, y=1.02)
     # plt.tight_layout()
     # save_fig(fig_dir, 2, title_text=_title)
@@ -620,7 +672,7 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
 
     print(" 3) Average Wait Time Over Time — By QOS")
     _title = fig_title("Average Wait Time Over Time — By QOS", 3)
-    _ = plot_wait_time_by(true_jobs_df, sim_jobs_df, by='qos', sim_start=sim_start, sim_end=sim_end, fig_num=3, fig_dir=fig_dir)
+    _ = plot_wait_time_by(true_waiting, sim_waiting, by='qos', sim_start=sim_start, sim_end=sim_end, fig_num=3, fig_dir=fig_dir)
     # plt.gcf().suptitle(_title, y=1.02)
     # plt.tight_layout()
     # save_fig(fig_dir, 3, title_text=_title)
@@ -629,9 +681,9 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
     print(" 4) Mean Wait (Users)")
     _title = fig_title("Average Wait Time for Top 15 Users (Bucketed by Magnitude)", 4)
     fig, axes = plot_mean_wait_by_orders_one_figure(
-        compare_df, group_col="user", top_n=15, min_jobs=None,
+        compare_waiting, group_col="user", top_n=15, min_jobs=None,
         title_prefix=_title, save_path=None, annotate=False,
-        per_bar_in=0.42, panel_height_in=6, dpi=300
+        per_bar_in=0.42, panel_height_in=6, dpi=300, wait_cols=window_waits
     )
     save_fig(fig_dir, 4, fig=fig, title_text=_title)
     plt.close()
@@ -639,9 +691,9 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
     print(" 5) Mean Wait (Accounts)")
     _title = fig_title("Average Wait Time for Top 15 Accounts (Bucketed by Magnitude)", 5)
     fig, axes = plot_mean_wait_by_orders_one_figure(
-        compare_df, group_col="account", top_n=15, min_jobs=None,
+        compare_waiting, group_col="account", top_n=15, min_jobs=None,
         title_prefix=_title, save_path=None, annotate=False,
-        per_bar_in=0.42, panel_height_in=6, dpi=300
+        per_bar_in=0.42, panel_height_in=6, dpi=300, wait_cols=window_waits
     )
     save_fig(fig_dir, 5, fig=fig, title_text=_title)
     plt.close()
@@ -649,24 +701,24 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
     print(" 6) Mean Wait (Partitions)")
     _title = fig_title("Average Wait Time for Top 15 Partitions (Bucketed by Magnitude)", 6)
     fig, axes = plot_mean_wait_by_orders_one_figure(
-        compare_df, group_col="partition", top_n=15, min_jobs=None,
+        compare_waiting, group_col="partition", top_n=15, min_jobs=None,
         title_prefix=_title, save_path=None, annotate=False,
-        per_bar_in=0.42, panel_height_in=6, dpi=300
+        per_bar_in=0.42, panel_height_in=6, dpi=300, wait_cols=window_waits
     )
     save_fig(fig_dir, 6, fig=fig, title_text=_title)
     plt.close()
 
     print(" 7) Wait Time Distribution (global)")
     plt.figure(figsize=(12,5), dpi=300)
-    (true_jobs_df['wait_time'] / 3600).hist(
+    (true_waiting['window_wait_time'] / 3600).hist(
         bins=np.logspace(-4, 3.5, 100), grid=False, label='Ground Truth', color=GT_COLOR
     )
-    (sim_jobs_df['wait_time'] / 3600).hist(
+    (sim_waiting['window_wait_time'] / 3600).hist(
         bins=np.logspace(-4, 3.5, 100), grid=False, alpha=0.7, label='Simulator', color=SIM_COLOR
     )
-    _title = fig_title('Wait Time Distribution (All Jobs)', 7)
+    _title = fig_title('Wait Time Distribution (Jobs Waiting in the Window)', 7)
     plt.title(_title, fontsize=16)
-    plt.xlabel('Wait Time (hours)', fontsize=14)
+    plt.xlabel('Wait Time up to Sim End (hours)', fontsize=14)
     plt.ylabel('Job Count', fontsize=14)
     plt.legend(fontsize=12)
     plt.xscale('log')
@@ -685,8 +737,8 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
     node_changes = node_changes.drop_duplicates(subset=['time'], keep='last').set_index('time')
 
     node_changes_sim = pd.concat([
-        pd.DataFrame({'time': sim_jobs_df['start'], 'node_change':  sim_jobs_df['nodes']}),
-        pd.DataFrame({'time': sim_jobs_df['end'],   'node_change': -sim_jobs_df['nodes']})
+        pd.DataFrame({'time': sim_spans['start'], 'node_change':  sim_spans['nodes']}),
+        pd.DataFrame({'time': sim_spans['end'],   'node_change': -sim_spans['nodes']})
     ]).sort_values('time')
     node_changes_sim['allocated_nodes'] = node_changes_sim['node_change'].cumsum()
     node_changes_sim = node_changes_sim.drop_duplicates(subset=['time'], keep='last').set_index('time')
@@ -707,7 +759,7 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
      
 
     print(" 9) Allocated Nodes by Partition (GT & Sim)")
-    for (df_src, title_side) in ((true_jobs_df, "Ground Truth"), (sim_jobs_df, "Simulator")):
+    for (df_src, title_side) in ((true_jobs_df, "Ground Truth"), (sim_spans, "Simulator")):
         df_start = df_src[['start','nodes','partition']].copy().rename(columns={'start': 'time', 'nodes': 'change'})
         df_end   = df_src[['end','nodes','partition']].copy().rename(  columns={'end':   'time', 'nodes': 'change'})
         df_end['change'] *= -1
@@ -757,16 +809,16 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
      
 
     # Sim (uses runtime_orig where available & excludes 'shrunk' if present)
-    if 'runtime_orig' in sim_jobs_df.columns:
-        sim_base = sim_jobs_df[~sim_jobs_df.get('jid','').astype(str).str.contains('shrunk')]
+    if 'runtime_orig' in sim_queue.columns:
+        sim_base = sim_queue[~sim_queue.get('jid','').astype(str).str.contains('shrunk')]
         df_submit = sim_base[['submit','nodes','runtime_orig','partition']].copy().rename(columns={'submit': 'time', 'nodes': 'change'})
         df_start  = sim_base[['start','nodes','runtime_orig','partition']].copy().rename( columns={'start':  'time', 'nodes': 'change'})
         df_start['change']  *= -1
         df_submit['change'] *= df_submit['runtime_orig'].dt.total_seconds() / 3600
         df_start['change']  *= df_start['runtime_orig'].dt.total_seconds() / 3600
     else:
-        df_submit = sim_jobs_df[['submit','nodes','runtime','partition']].copy().rename(columns={'submit': 'time', 'nodes': 'change'})
-        df_start  = sim_jobs_df[['start','nodes','runtime','partition']].copy().rename( columns={'start':  'time', 'nodes': 'change'})
+        df_submit = sim_queue[['submit','nodes','runtime','partition']].copy().rename(columns={'submit': 'time', 'nodes': 'change'})
+        df_start  = sim_queue[['start','nodes','runtime','partition']].copy().rename( columns={'start':  'time', 'nodes': 'change'})
         df_start['change']  *= -1
         df_submit['change'] *= df_submit['runtime'].dt.total_seconds() / 3600
         df_start['change']  *= df_start['runtime'].dt.total_seconds() / 3600
@@ -793,7 +845,7 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
     print(" 11) Queue Series (Node-Hours / Nodes / Jobs vs Time)")
     _title = fig_title("Node-Hours on Queue Over Time", 12)
     plot_queue_series(
-        true_jobs_df, sim_jobs_df,
+        true_jobs_df, sim_queue,
         kind="node_hours",
         sim_start=sim_start, sim_end=sim_end,
         title=_title,
@@ -806,7 +858,7 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
 
     _title = fig_title("Nodes on Queue Over Time", 13)
     plot_queue_series(
-        true_jobs_df, sim_jobs_df,
+        true_jobs_df, sim_queue,
         kind="nodes",
         sim_start=sim_start, sim_end=sim_end,
         title=_title,
@@ -818,7 +870,7 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
 
     _title = fig_title("Jobs on Queue Over Time", 14)
     plot_queue_series(
-        true_jobs_df, sim_jobs_df,
+        true_jobs_df, sim_queue,
         kind="jobs",
         sim_start=sim_start, sim_end=sim_end,
         title=_title,
@@ -831,22 +883,26 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
     print(" 12) Per-Partition Line Plots")
     for partition in sorted(true_jobs_df['partition'].dropna().unique()):
         t_part = true_jobs_df[true_jobs_df['partition'] == partition].copy()
-        s_part = sim_jobs_df[sim_jobs_df['partition'] == partition].copy()
+        s_part = sim_queue[sim_queue['partition'] == partition].copy()
+        s_seg_part = sim_spans[sim_spans['partition'] == partition]
         if t_part.empty and s_part.empty:
             continue
 
-        # Allocated Nodes
+        # Allocated Nodes. Events at the same time are summed first, so a job
+        # ending as another starts draws no spike, whatever the rows' order.
         t_alloc = (pd.concat([
             pd.DataFrame({'time': t_part['start'], 'delta':  t_part['nodes']}),
             pd.DataFrame({'time': t_part['end'],   'delta': -t_part['nodes']}),
-        ], ignore_index=True).dropna(subset=['time']).sort_values('time'))
+        ], ignore_index=True).dropna(subset=['time'])
+            .groupby('time', as_index=False)['delta'].sum())
         t_alloc['allocated_nodes'] = t_alloc['delta'].cumsum().astype(float)
         t_alloc = t_alloc.set_index('time')
 
         s_alloc = (pd.concat([
-            pd.DataFrame({'time': s_part['start'], 'delta':  s_part['nodes']}),
-            pd.DataFrame({'time': s_part['end'],   'delta': -s_part['nodes']}),
-        ], ignore_index=True).dropna(subset=['time']).sort_values('time'))
+            pd.DataFrame({'time': s_seg_part['start'], 'delta':  s_seg_part['nodes']}),
+            pd.DataFrame({'time': s_seg_part['end'],   'delta': -s_seg_part['nodes']}),
+        ], ignore_index=True).dropna(subset=['time'])
+            .groupby('time', as_index=False)['delta'].sum())
         s_alloc['allocated_nodes'] = s_alloc['delta'].cumsum().astype(float)
         s_alloc = s_alloc.set_index('time')
 
@@ -868,14 +924,16 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
         t_hours = (pd.concat([
             pd.DataFrame({'time': t_part['submit'], 'delta':  t_part['nodes'] * t_part['runtime'].dt.total_seconds() / 3600.0}),
             pd.DataFrame({'time': t_part['start'],  'delta': -t_part['nodes'] * t_part['runtime'].dt.total_seconds() / 3600.0}),
-        ], ignore_index=True).dropna(subset=['time']).sort_values('time'))
+        ], ignore_index=True).dropna(subset=['time'])
+            .groupby('time', as_index=False)['delta'].sum())
         t_hours['node_hours'] = t_hours['delta'].cumsum()
         t_hours = t_hours.set_index('time')
 
         s_hours = (pd.concat([
             pd.DataFrame({'time': s_part['submit'], 'delta':  s_part['nodes'] * s_part['runtime'].dt.total_seconds() / 3600.0}),
             pd.DataFrame({'time': s_part['start'],  'delta': -s_part['nodes'] * s_part['runtime'].dt.total_seconds() / 3600.0}),
-        ], ignore_index=True).dropna(subset=['time']).sort_values('time'))
+        ], ignore_index=True).dropna(subset=['time'])
+            .groupby('time', as_index=False)['delta'].sum())
         s_hours['node_hours'] = s_hours['delta'].cumsum()
         s_hours = s_hours.set_index('time')
 
@@ -906,9 +964,9 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
         raise KeyError("No power column found in DataFrame (looked for true_node_power/node_power/predicted_power).")
 
     p_true = _pick_power_col(true_jobs_df)
-    p_sim  = _pick_power_col(sim_jobs_df)
+    p_sim  = _pick_power_col(sim_spans)
 
-    # --- Ground Truth power series
+    # --- Ground Truth power series (events at the same time summed first, as in 15)
     gt_power_events = pd.concat([
         pd.DataFrame({
             "time":  true_jobs_df["start"],
@@ -919,7 +977,7 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
             "delta": -true_jobs_df["nodes"] * true_jobs_df[p_true]
         }),
     ], ignore_index=True).dropna(subset=["time"])
-    gt_power_events = gt_power_events.sort_values("time")
+    gt_power_events = gt_power_events.groupby("time", as_index=False)["delta"].sum()
     gt_power_series = gt_power_events.assign(
         allocated_node_power=lambda d: d["delta"].cumsum()
     ).set_index("time")["allocated_node_power"]
@@ -927,15 +985,15 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
     # --- Simulator power series
     sim_power_events = pd.concat([
         pd.DataFrame({
-            "time":  sim_jobs_df["start"],
-            "delta": sim_jobs_df["nodes"] * sim_jobs_df[p_sim]
+            "time":  sim_spans["start"],
+            "delta": sim_spans["nodes"] * sim_spans[p_sim]
         }),
         pd.DataFrame({
-            "time":  sim_jobs_df["end"],
-            "delta": -sim_jobs_df["nodes"] * sim_jobs_df[p_sim]
+            "time":  sim_spans["end"],
+            "delta": -sim_spans["nodes"] * sim_spans[p_sim]
         }),
     ], ignore_index=True).dropna(subset=["time"])
-    sim_power_events = sim_power_events.sort_values("time")
+    sim_power_events = sim_power_events.groupby("time", as_index=False)["delta"].sum()
     sim_power_series = sim_power_events.assign(
         allocated_node_power=lambda d: d["delta"].cumsum()
     ).set_index("time")["allocated_node_power"]
@@ -977,27 +1035,21 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
 
 
 # ---------- loader ----------
+RESULT_FILES = ("true_jobs_df.pkl", "sim_jobs_df.pkl", "sim_segments_df.pkl", "compare_df.pkl")
+
+
 def load_pickled_results(results_dir: Path):
-    """Load the three dataframes saved by post-processing."""
-    true_fp    = results_dir / "true_jobs_df.pkl"
-    sim_fp     = results_dir / "sim_jobs_df.pkl"
-    compare_fp = results_dir / "compare_df.pkl"
-    if not true_fp.exists() or not sim_fp.exists() or not compare_fp.exists():
-        raise FileNotFoundError(
-            f"Expected pickles in {results_dir}:\n"
-            f"  - true_jobs_df.pkl (exists={true_fp.exists()})\n"
-            f"  - sim_jobs_df.pkl  (exists={sim_fp.exists()})\n"
-            f"  - compare_df.pkl   (exists={compare_fp.exists()})"
-        )
-    true_jobs_df = pd.read_pickle(true_fp)
-    sim_jobs_df  = pd.read_pickle(sim_fp)
-    compare_df   = pd.read_pickle(compare_fp)
-    return true_jobs_df, sim_jobs_df, compare_df
+    """Load the four dataframes saved by post-processing, in RESULT_FILES order."""
+    paths = [results_dir / name for name in RESULT_FILES]
+    if not all(path.exists() for path in paths):
+        listing = "\n".join(f"  - {path.name} (exists={path.exists()})" for path in paths)
+        raise FileNotFoundError(f"Expected pickles in {results_dir}:\n{listing}")
+    return tuple(pd.read_pickle(path) for path in paths)
 
 # ---------- main ----------
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Generate plot suite from processed results.")
-    parser.add_argument("--results-dir", required=True, help="Directory containing true_jobs_df.pkl, sim_jobs_df.pkl, compare_df.pkl")
+    parser.add_argument("--results-dir", required=True, help="Directory containing post_process.py's outputs (true_jobs_df.pkl, sim_jobs_df.pkl, sim_segments_df.pkl, compare_df.pkl)")
     parser.add_argument("--sim-start",   required=True, help="ISO datetime (e.g. 2024-09-01T00:00:00)")
     parser.add_argument("--sim-end",     required=True, help="ISO datetime (e.g. 2024-09-15T00:00:00)")
     parser.add_argument(
@@ -1016,14 +1068,14 @@ def main(argv=None):
     fig_root    = Path(args.fig_root or DEFAULT_FIG_ROOT)
 
     # Load inputs
-    true_jobs_df, sim_jobs_df, compare_df = load_pickled_results(results_dir)
+    true_jobs_df, sim_jobs_df, sim_segments_df, compare_df = load_pickled_results(results_dir)
 
     # Output dir
     fig_dir = fig_root / results_dir.name
     fig_dir.mkdir(parents=True, exist_ok=True)
     
     # Run plots
-    run_all_plots(true_jobs_df, sim_jobs_df, compare_df, sim_start, sim_end, fig_dir)
+    run_all_plots(true_jobs_df, sim_jobs_df, sim_segments_df, compare_df, sim_start, sim_end, fig_dir)
 
     print(f"All figures saved to: {fig_dir.resolve()}")
 

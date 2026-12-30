@@ -25,15 +25,14 @@ import traceback
 import threading
 import signal
 import sys
-from datetime import timedelta
 
-import numpy as np
 import pandas as pd
 import zmq
 
 from aux_funcs import job_history_to_df
 from controller import Controller
 from logging_setup import setup_run_logs
+from post_process import format_summary, window_summary
 
 
 class SimulationStopped(Exception):
@@ -154,44 +153,17 @@ class PublishingController(Controller):
         self._maybe_publish()
 
 
-def print_sim_result(controller):
-    max_submit = max(controller.job_history, key=lambda job: job.true_submit).true_submit
-    job_history = [
-        job for job in controller.job_history
-        if ((controller.init_time + timedelta(days=2) < job.true_submit < max_submit - timedelta(days=2))
-            and not job.ignore_in_eval)
-    ]
-    data_bd_slowdowns = [
-        max(((job.runtime + job.true_job_start - job.true_submit) /
-             max(job.runtime, controller.config.bd_threshold)), 1)
-        for job in job_history
-    ]
-    sim_bd_slowdowns = [
-        max((job.end - job.submit) / max(job.runtime, controller.config.bd_threshold), 1)
-        for job in job_history
-    ]
-    data_wait_times = [
-        (job.true_job_start - job.true_submit).total_seconds() / 3600.0
-        for job in job_history
-    ]
-    sim_wait_times = [
-        (job.start - job.submit).total_seconds() / 3600.0
-        for job in job_history
-    ]
-    print(
-        "True starts mean bd slowdown={}+-{} (total = {})\n".format(
-            np.mean(data_bd_slowdowns), np.std(data_bd_slowdowns), np.sum(data_bd_slowdowns)
-        ) +
-        "Scheduling sim mean bd slowdown={}+-{} (total = {})\n".format(
-            np.mean(sim_bd_slowdowns), np.std(sim_bd_slowdowns), np.sum(sim_bd_slowdowns)
-        ) +
-        "True starts mean wait time={}+-{} hrs (total = {} hrs)\n".format(
-            np.mean(data_wait_times), np.std(data_wait_times), np.sum(data_wait_times)
-        ) +
-        "Scheduling sim mean wait time={}+-{}hrs (total = {} hrs)\n".format(
-            np.mean(sim_wait_times), np.std(sim_wait_times), np.sum(sim_wait_times)
-        )
-    )
+def print_sim_result(controller, results):
+    """
+    Print the end-of-run summary: per cohort (submitted in the window, queued
+    or running at sim start), for the trace and the sim, the number of jobs,
+    how many had not started by sim_end, waits counted up to sim_end and
+    bounded slowdown over the jobs started by sim_end (post_process.py's
+    window_summary, #26). ``results`` is the run's results DataFrame.
+    """
+    config = controller.config
+    summary = window_summary(results, config.sim_start, config.sim_end, config.bd_threshold)
+    print(format_summary(summary))
 
 
 # -----------------------------
@@ -334,10 +306,11 @@ def main(args):
     install_pause_handler(controller)
 
     controller.run_sim(max_steps=args.max_steps)
-    print_sim_result(controller)
+    results = job_history_to_df(controller.job_history)
+    print_sim_result(controller, results)
 
     print('Saving Job History at End of Simulation.')
-    job_history_to_df(controller.job_history).to_pickle(args.output)
+    results.to_pickle(args.output)
 
 
 def parse_arguments(argv=None):

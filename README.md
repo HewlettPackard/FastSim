@@ -80,7 +80,7 @@ FastSim aims to be “right enough” for aggregate scheduling research on a giv
   - `fairshare.py` — fairshare tree + decay
   - `priority_sorters.py` — priority calculation and job ordering
   - `site_factor.py` — loads a site-factor plug-in (`PrioritySiteFactorPlugin`)
-  - `post_process.py` — post-processing utilities (e.g., down-node job splitting)
+  - `post_process.py` — post-processing: per-job, per-segment and comparison dataframes, and the end-of-run summary
   - `plotting.py` — plotting helpers (optional)
   - `interactive_shell.py` — Ctrl-C pause shell (inspect simulation state)
   - `aux_funcs.py` — parsing utilities (nodelists, submit lines, etc.)
@@ -356,6 +356,8 @@ Optional:
 
 Tip: Always provide `--output`. In offline mode FastSim saves the final job history to that pickle path.
 
+At the end of a run FastSim prints a summary for each cohort: jobs submitted in the window, jobs queued at `sim_start` and jobs running at `sim_start`. For the trace and the simulator it gives the number of jobs, how many had not started by `sim_end`, the mean and median wait counted up to `sim_end`, and the mean bounded slowdown of the jobs that started by `sim_end` (`bd_threshold`). `ignore_in_eval` jobs are left out. It is the same summary post-processing saves (see below).
+
 ---
 
 ## Pausing / Interactive inspection
@@ -538,15 +540,34 @@ Text columns are stored as Python objects, with `None` for a missing value, whic
 
 ## Post-processing & Plotting (Optional)
 
-Some simulations (especially those modeling node-down behavior) can produce shrunk jobs or split execution timelines. `scheduler/post_process.py` splits those into pieces and builds the dataframes the figures use; `scheduler/plotting.py` draws the figures. From the repo root:
+`scheduler/post_process.py` builds the dataframes the figures use from a results pickle, and `scheduler/plotting.py` draws the figures. From the repo root:
 
     python scheduler/post_process.py --sim-start 2024-09-01T00:00:00 --sim-end 2024-09-15T00:00:00 --results-fp results.pkl
     python scheduler/plotting.py --results-dir processed_results/results_<timestamp> --sim-start 2024-09-01T00:00:00 --sim-end 2024-09-15T00:00:00
 
-- `post_process.py` writes `jobs_df_processed.pkl`, `true_jobs_df.pkl`, `sim_jobs_df.pkl` and `compare_df.pkl` to a new `<results stem>_<timestamp>/` in the repo's `processed_results/`. `--out-root DIR` puts that directory under `DIR` instead (`run(..., out_root=DIR)` from Python).
-- `plotting.py` writes the figures to `<name of --results-dir>/` in the repo's `figures/`. `--fig-root DIR` puts them under `DIR` instead.
-- The defaults are the repo's own `processed_results/` and `figures/` (both ignored by git), whichever directory you run the tools from. A relative `--out-root` or `--fig-root` is taken from the current directory, like any command-line path.
-- Use the run's own `sim_start`: post-processing finds the jobs injected as the initial state by their submit time relative to it. `--sim-end` is accepted but not used yet: the post-processed dataframes are not limited to the simulated window. `plotting.py` uses both as the time-axis range.
+`post_process.py` writes these to a new `<results stem>_<timestamp>/` in the repo's `processed_results/`:
+
+| File | One row per | Holds |
+|---|---|---|
+| `true_jobs_df.pkl` | trace job | its trace submit, start and end |
+| `sim_jobs_df.pkl` | trace job | its simulated times: start is its first start, end its last piece's end (with its `resub_*` pieces), `nodes` the count it started with, `pieces` how many parts it ran in |
+| `sim_segments_df.pkl` | stretch of a simulated job or `resub_*` piece during which its nodes did not change | `start`, `end`, `nodes`, `assigned_nodes` (built from `node_changes`), `piece` (`job` or `resub`), `segment` (the trace job's stretches in order) |
+| `compare_df.pkl` | trace job | the trace and simulated times side by side |
+| `summary.csv` | cohort and source (trace or sim) | the end-of-run summary |
+| `jobs_df_processed.pkl` | results row | the results with `root_jid` (the trace job the row belongs to), `cohort`, and the initial-state jobs' real times |
+
+Every dataframe has a `cohort` column:
+
+- `window`: submitted in the window.
+- `queued_at_start`: queued at `sim_start`. Their real submit is restored, so `wait_time` includes the wait before the window, which the trace and the simulator share.
+- `running_at_start`: running at `sim_start`. Their real submit and start are restored. They have no wait in the window, so they are left out of the wait figures and waits.
+
+`window_wait_time` (seconds) is the wait inside the window, worked out the same way for the trace and the simulator: `min(start, sim_end) - max(submit, sim_start)`. A job with no start counts as waiting until `sim_end`, and `started_by_end` says whether a job started by `sim_end`. `wait_time` is the full wait from submit. In `compare_df` the waits are `true_*` and `sim_*`. The simulator's waits count from `submit`, the trace submit, including for a job held at a submit limit.
+
+- The wait figures (1–7) leave out the jobs running at `sim_start`, and figures 4–7 use `window_wait_time`. The simulator's node use and power figures (8, 9, 15, 17) come from `sim_segments_df`; the queue figures use the per-job dataframes.
+- Use the run's own `sim_start` and `sim_end`. The initial-state jobs are the ones with a `submit_priority`, and their submits are `sim_start` − 1 s (running) or + 5 s (queued). If those don't match `--sim-start`, post-processing stops with an error. `plotting.py` uses both as the time-axis range.
+- `--bd-threshold` (minutes, default 60) should match the run's `bd_threshold`.
+- `--out-root DIR` puts the output directory under `DIR` (`run(..., out_root=DIR)` from Python). `plotting.py` writes the figures to `<name of --results-dir>/` in the repo's `figures/`, and `--fig-root DIR` puts them under `DIR` instead. The defaults are the repo's own `processed_results/` and `figures/`, both ignored by git, whichever directory you run from. A relative `--out-root` or `--fig-root` is taken from the current directory, like any command-line path.
 
 ---
 
