@@ -513,7 +513,7 @@ Requests are JSON objects:
 In offline mode, FastSim writes a pickle (Pandas DataFrame) containing the simulated job history (completed jobs). The columns are derived from the internal Job object and typically include fields like:
 
 - `jid`, `trace_jid` (the trace job whose work it carries: `jid` itself, or the original job's for a `resub_*` job), `user`, `account`, `name`
-- `submit`, `start`, `end`, `runtime`, `reqtime`
+- `submit`, `start`, `end`, `runtime`, `reqtime` (for a job running at `sim_start`, `runtime` and `reqtime` are what was left at `sim_start`)
 - `resubmit` (for jobs held at a QOS submit limit)
 - `nodes`, `assigned_nodes`, `node_changes`
 - `partition`, `qos`, `partition_qos`
@@ -572,7 +572,7 @@ Every dataframe has a `cohort` column:
 
 - `window`: submitted in the window.
 - `queued_at_start`: queued at `sim_start`. Their real submit is restored, so `wait_time` includes the wait before the window, which the trace and the simulator share.
-- `running_at_start`: running at `sim_start`. Their real submit and start are restored. They have no wait in the window, so they are left out of the wait figures and waits.
+- `running_at_start`: running at `sim_start`. The simulator starts them at `sim_start` − 1 s with what was left of their runtime and time limit, so in the results `runtime` and `reqtime` are the remaining time. Post-processing restores their real submit, start, `runtime` and `reqtime`. They have no wait in the window, so they are left out of the wait figures and waits.
 
 `window_wait_time` (seconds) is the wait inside the window, worked out the same way for the trace and the simulator: `min(start, sim_end) - max(submit, sim_start)`. A job with no start counts as waiting until `sim_end`, and `started_by_end` says whether a job started by `sim_end`. `wait_time` is the full wait from submit. In `compare_df` the waits are `true_*` and `sim_*`. The simulator's waits count from `submit`, the trace submit, including for a job held at a submit limit.
 

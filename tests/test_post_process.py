@@ -149,6 +149,9 @@ def test_initial_state_jobs_are_found_by_submit_priority_and_get_their_real_time
     # The simulator sees the injected submits.
     assert results.loc["run", "submit"] == S - pd.Timedelta(seconds=1)
     assert results.loc["queued", "submit"] == S + pd.Timedelta(seconds=5)
+    # ...and what was left of the running job's runtime and time limit (R9, #28).
+    assert results.loc["run", "runtime"] == pd.Timedelta(hours=2)
+    assert results.loc["run", "reqtime"] == pd.Timedelta(hours=7)
     jobs, true_jobs, sim_jobs, segments, compare = processed(results)
 
     assert by_jid(jobs).cohort.to_dict() == {
@@ -160,10 +163,12 @@ def test_initial_state_jobs_are_found_by_submit_priority_and_get_their_real_time
     assert sim.loc["run", "submit"] == t("2024-01-01T22:00:00")
     assert sim.loc["run", "start"] == t("2024-01-01T23:00:00")
     assert sim.loc["run", "runtime_orig"] == pd.Timedelta(hours=3)
+    assert sim.loc["run", "reqtime"] == pd.Timedelta(hours=8)
     assert sim.loc["queued", "submit"] == t("2024-01-01T23:30:00")
     true = by_jid(true_jobs)
     assert true.loc["queued", "submit"] == t("2024-01-01T23:30:00")
     assert true.loc["queued", "start"] == t("01:00:00")
+    assert true.loc["run", "reqtime"] == pd.Timedelta(hours=8)
 
     # Waits in the window: none for the running job, from S for the queued
     # one; wait_time keeps the full wait.

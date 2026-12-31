@@ -162,6 +162,37 @@ def test_unlimited_time_limit_uses_partition_max_time(tmp_path):
     }
 
 
+def test_a_job_running_at_sim_start_keeps_what_is_left_of_its_time_limit(tmp_path):
+    # R9 (#28): SLURM sets a running job's end_time to start_time +
+    # time_limit, so its limit runs from its real start, as its runtime does.
+    jobs = tmp_path / "jobs.csv"
+    row = "{}|{}|{}|{}|COMPLETED|all|u|a|1|1|{}\n"
+    jobs.write_text(
+        "JobID|Submit|Start|End|State|Partition|User|Account|ReqNodes|AllocNodes|Timelimit\n"
+        # running at sim start: started 3 h before it, 5 h limit
+        + row.format("run", "2024-01-01T20:00:00", "2024-01-01T21:00:00", "2024-01-02T01:00:00", "05:00:00")
+        # running at sim start past its limit (1 h limit, 3 h run before)
+        + row.format("over", "2024-01-01T20:00:00", "2024-01-01T21:00:00", "2024-01-02T00:30:00", "01:00:00")
+        # queued at sim start, and submitted in the window
+        + row.format("queued", "2024-01-01T20:00:00", "2024-01-02T02:00:00", "2024-01-02T03:00:00", "05:00:00")
+        + row.format("win", "2024-01-02T01:00:00", "2024-01-02T02:00:00", "2024-01-02T03:00:00", "05:00:00")
+    )
+    reader = make_reader(tmp_path, job_dump=jobs)
+    df = reader.get_cleaned_job_df(
+        ["all"], 600, "2024-01-02T00:00:00", "2024-01-03T00:00:00", initialize=True
+    ).set_index("JobID")
+    assert df.Elapsed.to_dict() == {
+        "run": timedelta(hours=1), "over": timedelta(minutes=30),
+        "queued": timedelta(hours=1), "win": timedelta(hours=1),
+    }
+    # A limit that ran out before sim start stays negative: in SLURM the
+    # job's end_time is in the past too.
+    assert df.Timelimit.to_dict() == {
+        "run": timedelta(hours=2), "over": timedelta(hours=-2),
+        "queued": timedelta(hours=5), "win": timedelta(hours=5),
+    }
+
+
 def test_option_value_treats_every_missing_marker_as_none():
     # R6 (#17): NaN is truthy, so missing values must become None, not be
     # tested for truthiness.

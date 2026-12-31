@@ -204,8 +204,8 @@ def prepare_jobs_df(jobs_df: pd.DataFrame, sim_start: pd.Timestamp) -> pd.DataFr
     sim_start - 1 s if running at sim start, sim_start + 5 s if queued, so a
     ``sim_start`` that does not fit the run raises ValueError. Their
     ``submit`` and ``true_submit`` become the real submit; jobs running at
-    sim start also get their real ``start``, and ``runtime`` grows by the time
-    they had run before sim start. A ``resub_*`` piece has its root's cohort.
+    sim start also get their real ``start``, and ``runtime`` and ``reqtime``
+    grow by the time they had run before sim start. A ``resub_*`` piece has its root's cohort.
     """
     df = jobs_df.copy()
     for col in ("node_timeline", "node_changes"):
@@ -249,9 +249,10 @@ def prepare_jobs_df(jobs_df: pd.DataFrame, sim_start: pd.Timestamp) -> pd.DataFr
 
     df.loc[initial, "true_submit"] = df.loc[initial, "submit_priority"]
     df.loc[initial, "submit"] = df.loc[initial, "submit_priority"]
-    df.loc[running, "runtime"] = df.loc[running, "runtime"] + (
-        sim_start - df.loc[running, "true_job_start"]
-    )
+    ran_before = sim_start - df.loc[running, "true_job_start"]
+    df.loc[running, "runtime"] = df.loc[running, "runtime"] + ran_before
+    # The simulator holds their remaining time limit (R9, #28)
+    df.loc[running, "reqtime"] = df.loc[running, "reqtime"] + ran_before
     df.loc[running, "start"] = df.loc[running, "true_job_start"]
     return df
 
