@@ -60,6 +60,20 @@ def test_scheduler_parameters_flags_and_values(tmp_path):
     assert c.max_switch_wait == timedelta(seconds=600)
 
 
+def test_first_scheduler_parameters_entry_is_read_whole(tmp_path):
+    # R7 (#27): the first entry lost its leading letters that are in
+    # "SchedulerParameters=" (str.lstrip strips a set of characters), so
+    # Kestrel's default_queue_depth=10750 became fault_queue_depth.
+    c = config.get_config(write_inputs(
+        tmp_path, "SchedulerParameters=default_queue_depth=10750,bf_continue\n"
+    ))
+    assert c.default_queue_depth == 10750
+    assert not hasattr(c, "fault_queue_depth")
+    c = config.get_config(write_inputs(tmp_path, "SchedulerParameters=sched_interval=30\n"))
+    assert c.sched_interval == timedelta(seconds=30)
+    assert not hasattr(c, "_interval")
+
+
 def test_slurm_conf_time_values(tmp_path):
     # CF3: SLURM time strings in any form; plain numbers are minutes.
     c = config.get_config(write_inputs(

@@ -208,11 +208,6 @@ def read_slurm_conf_params(slurm_conf):
             if key.lower() in removed:
                 print(f"Warning: slurm.conf {key} is not read: {removed[key.lower()]}")
             if key.lower() == "schedulerparameters":
-                # R7, kept until #27 fixes it in its own measured PR: the
-                # original parser stripped the *characters* of
-                # "SchedulerParameters=" (str.lstrip) from the first entry,
-                # so e.g. default_queue_depth was read as fault_queue_depth.
-                value = value.lstrip(key + "=")
                 for entry in filter(None, value.split(",")):
                     sub_key, has_value, sub_value = entry.partition("=")
                     sub_key = by_lower.get(sub_key.lower(), sub_key)
