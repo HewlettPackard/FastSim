@@ -411,25 +411,29 @@ class FairTree:
 
     def job_finish_usage_update(self, job, time):
         """
-        Update the usage
+        Charge a finishing job's usage since the last calculation, as SLURM's
+        job-end update does (priority_p_job_end, which calls _apply_new_usage
+        with adjust_for_end set).
         """
-        # This is just how it's implemented in source code as far as I can tell
-        # This is the relevant Slurm code:
-        # https://github.com/SchedMD/slurm/blob/master/src/plugins/priority/multifactor/priority_multifactor.c
+        # The relevant Slurm code (priority_multifactor.c, tag slurm-24-05-3-1):
+        # Line 1105: if (job_ptr->start_time > start_period)
+        #                start_period = job_ptr->start_time;
+        # Line 1112: if (job_ptr->end_time && adjust_for_end
+        #                && (end_period > job_ptr->end_time))
+        #                end_period = job_ptr->end_time;
         # Line 1116: run_delta = difftime(end_period, start_period);
         #            if (run_delta < 0)
-		#                 run_delta = 0;
+        #                run_delta = 0;
         # Line 1177: run_decay = run_delta * pow(decay_factor, run_delta);
         # Line 1205: tres_run_decay[i] = (long double)run_decay * (long double)job_ptr->tres_alloc_cnt[i];
 
-        # Get the new elapsed time for this job.
-        # We are updating usage for this job, so we use the last_calc_time (last time FairShare was
-        # calculated) if the job started before then (because the difference between the two was
-        # already accounted for the last time we calculated the usage); and we use the current time
-        # if the job has not yet reached it's end limit, but we use the end limit time if it is in the past,
-        # because we don't want to count time beyond the end limit of the job.
+        # The time since the last calculation (or since the job started, if
+        # later), up to the job's real end. SLURM sets end_time to the real
+        # end before this update, both when a job completes and when it is
+        # killed at its time limit (job_mgr.c:6063, :9301), so time run past
+        # the limit is charged (F5, #31).
         delta_t = max(
-            (min(job.endlimit, time) - max(self.last_calc_time, job.start)).total_seconds(), 0
+            (min(job.end, time) - max(self.last_calc_time, job.start)).total_seconds(), 0
         )
 
         # The old equation seems incorrect. From what I can tell, it should be:

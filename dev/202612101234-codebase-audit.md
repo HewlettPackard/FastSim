@@ -566,7 +566,7 @@ index), keeping `uniq_id` last for determinism. Changes output: yes.
 | F2 | **The tree counts 4,314 user associations; only 187 user-account pairs run jobs in this window.** The factor is `1 - rank / tot_num_assocs`. The `excess_usr_assocs` workaround for assocs dumped with deleted ones is commented out (`:694-703`, "should be handled in data_reader"), and the config sets `approx_excess_assocs: 0`. SLURM also counts inactive but existing associations, so a large count is not wrong in itself; deleted ones are. 3b: check whether the dump script uses `withdeleted` and whether `data_reader` filters. | fidelity-divergence | confirmed (counts) | yes, if deleted assocs are included |
 | F3 | Usage is node-seconds (`job.nodes * Δt`). SLURM charges TRES billing (`TRESBillingWeights`, `MAX_TRES`), which differs from node-seconds for GPU and big-memory nodes. The simulator models whole nodes only. No `shared` partition jobs appear in the baseline output (3b: where they are dropped, and how much load that removes). **Phase 4.1: matches for this site** (exclusive 104-CPU nodes, no billing weights, so billing = 104 × nodes and the constant cancels). | fidelity-divergence (other sites) | confirmed (source + slurm.conf) | no (this site) |
 | F4 | Tie detection compares each user's LevelFS with the **last leaf visited anywhere** in the traversal (`:544`), so a user can tie with a user in a different account. Siblings with equal LevelFS are ordered by name, descending (`:592`). Account ties aren't merged (documented NOTE). **Phase 4.1: confirmed** against `fair_tree.c` (ties only between consecutive siblings or under a tied parent; users before accounts at equal LevelFS). **Fixed in #31's PR** with R4 (`dev/202612311119-fair-tree-ties.md`); SLURM 24.05 doesn't merge tied accounts either (see 4.1). | fidelity-divergence | confirmed (source) | yes, small |
-| F5 | The periodic usage update for running jobs doesn't cap at `endlimit`, but the update at job finish does (`:441` vs `:478`). 1,081 baseline jobs run past their `endlimit` (trace overruns, ≤ 46 s), so the overrun is counted only if a periodic calc falls inside it. | inconsistency | confirmed (count) | negligible |
+| F5 | The periodic usage update for running jobs doesn't cap at `endlimit`, but the update at job finish does (`:441` vs `:478`). 1,081 baseline jobs run past their `endlimit` (trace overruns, ≤ 46 s), so the overrun is counted only if a periodic calc falls inside it. **Corrected and fixed in #31's F5 PR** (`dev/202612311300-fairshare-finish-usage.md`): SLURM's periodic update has no cap either, and its job-end update (`priority_p_job_end`) charges to the real end, so the finish-time cap at `endlimit` was the divergence. Now 1,588 / 1,598 overruns on the 6e675c5 baselines (after R9), 0.008% of root usage. | inconsistency | confirmed (count) | negligible |
 | F6 | Hygiene: `excess_usr_assocs` is accepted but unused; `decay_constant_this_traversal` is unused; `update_shares` is never called and, if used, wouldn't set `new_child_usage`, which leaves LevelFS stale. The decay `(1 - ln2/T)^Δt` and usage `nodes·Δt·decay^Δt` match `priority_multifactor.c`, with no double counting at job finish (checked). | hygiene | read | no |
 | F7 | `_load_tree_slurm` filters the whole assoc DataFrame per account with `iterrows` (accounts × rows; part of init cost). | performance | read (profile) | no |
 | PT1 | Rack = `nid[:5]` (`partition.py:213`), used as the switch unit. See MS1 and the S-list. | system-specific | read | — |
@@ -963,7 +963,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 | #28 | Initial state at sim start | R9, R10 | not measured | — | — |
 | #29 | Jobs still pending at `sim_end` are dropped | R8 | not measured (likely large) | #26 (metrics) | decided: keep all jobs, stop at `sim_end`, window-truncated metrics |
 | #30 | Node-down shrink/terminate leaks QOS quota, power and energy | R3 | harness: quota and power drift (3a) | — | — |
-| #31 | Fair Tree ties | R4 (bug) with F4 (one PR, agreed 2026-12-31: R4 alone moves factors further from SLURM's), then F5 | R4+F4 measured in #31's PR | — | F4 is a divergence |
+| #31 | Fair Tree ties | R4 (bug) with F4 (one PR, agreed 2026-12-31: R4 alone moves factors further from SLURM's), then F5 | R4+F4 (#72): 85% / 83% of starts move, median 3 min 45 s / 1 min 8 s; F5: 14,272 starts move (median 12 s) without the plug-in, power output identical | — | F4 is a divergence |
 | #32 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | not measured | — | decided: SLURM whole-cluster formula |
 | #33 | Equal-priority tie order | P1, P4, P2 (optional) | P1 inversions measured (3a.5) | — | — |
 | #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3; then B8 (performance, byte-identical; moved from #24) | B1 counts (3a.2); B3 not measured | — | B3 is a divergence |
@@ -1333,6 +1333,15 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     5.202 → 5.193 / 4.646 → 4.639 h. Found: F5's cap is on the other side
     in SLURM (the job-end update charges to the real end; the sim's
     finish-time cap at `endlimit` is what differs). F5 next, in its own PR.
+  - #31's F5 note (`dev/202612311300-fairshare-finish-usage.md`): the
+    finish update now charges to the job's real end, as SLURM's
+    `priority_p_job_end` does (`end_time` is set to the real end on both
+    end paths, `job_mgr.c:6063` and `:9301`). 1,588 / 1,598 jobs run past
+    their limit (≤ 46 s), dropping 0.008% of root usage. Delta on the
+    6e675c5 baselines: 14,272 starts move without the plug-in (all on day
+    3, median 12 s; mean wait 5.193 → 5.181 h); the power output is
+    identical (ranks swap in 21 passes, but those users had one pending job
+    between them, which didn't move). #31 closed; next in tier 2 is #32.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
