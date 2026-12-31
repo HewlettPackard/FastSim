@@ -103,3 +103,31 @@ def test_backfill_now_is_the_time_since_the_cycle_began(tmp_path, monkeypatch):
     assert later
     for (prev_time, prev_now, _), (time, now, _) in later:
         assert (time - prev_time).total_seconds() == now - prev_now == 60
+
+
+# Holds 600 s apart (2 s held, 598 s yielded), two jobs tested per hold, a
+# 600 s map resolution. R holds n2 for hours, so F1 and F2 (both nodes,
+# ranked first) are planned at the first hold and stop the main pass. At the
+# second hold, 600 s in, A and B (1 node, 6 minutes) are tested and only n1
+# is free. A takes it; its block is carved to 600 + 360 s floored to 600 s,
+# which is "now", so the map shows n1 free again. B must still not start on
+# n1 while A runs: A has not started yet when B is tested (jobs start when
+# the hold ends), but SLURM starts each job as it goes.
+SAME_HOLD_JOBS = [
+    row("R", "00:00:00", "00:00:00", "05:00:00", 1, "05:00:00"),
+    row("F1", "00:00:10", "05:00:00", "06:00:00", 2, "01:00:00"),
+    row("F2", "00:00:10", "06:00:00", "07:00:00", 2, "01:00:00"),
+    row("A", "00:00:10", "00:10:00", "00:16:00", 1, "00:06:00"),
+    row("B", "00:00:10", "00:16:00", "00:22:00", 1, "00:06:00"),
+]
+SAME_HOLD_YAML = ("KillWait: 0\nOverTimeLimit: 0\nmax_switch_wait: 0\nbf_resolution: 600\n"
+                  "bf_interval: 60\nbf_max_time: 1200\nbf_yield_sleep: 598000000\n"
+                  "approx_bf_try_per_sec: 1\n")
+
+
+def test_two_jobs_started_in_one_hold_never_share_a_node(tmp_path, monkeypatch):
+    results, holds = run_recording_holds(tmp_path, monkeypatch, SAME_HOLD_JOBS, SAME_HOLD_YAML)
+    # The setup: A is started at a hold 600 s into its cycle
+    assert any(now == 600 and "A" in started for _, now, started in holds)
+    a, b = results.loc["A"], results.loc["B"]
+    assert b.start >= a.end or a.start >= b.end

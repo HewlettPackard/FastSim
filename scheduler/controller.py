@@ -1465,6 +1465,17 @@ class Controller:
         """
         backfill_now = []
 
+        # Nodes of the jobs started in this hold. They only start when the
+        # hold ends, so their nodes still look free; SLURM starts each job
+        # as it goes (backfill.c `_start_job`), so later jobs in the hold see
+        # them as allocated. The map can't be relied on for this: a short
+        # job's block is carved to its end floored to bf_resolution, which
+        # can be at or before "now" (#34, B1).
+        started_nodes = set()
+
+        def busy(node):
+            return node.running_job is not None or node in started_nodes
+
         # While we can try more jobs and there are still jobs in the backfill queue
         while n_try and self.bf_queue:
             # Get the next job in the queue
@@ -1640,9 +1651,7 @@ class Controller:
                     # Prioritise nodes that are available if job might be able to start now
                     if usage_block_start <= self.bf_secs_past:
                         selected_nodes.sort(
-                            key=lambda node: (
-                                node.running_job is not None, node.weight, node.nid
-                            ),
+                            key=lambda node: (busy(node), node.weight, node.nid),
                             reverse=True
                         )
                     else:
@@ -1659,8 +1668,9 @@ class Controller:
 
                         # Node may have been allocated by sched during the yield_sleep or a
                         # job is running overtime. Cannot schedule the job in this case
-                        if all(node.running_job is None for node in selected_nodes):
+                        if not any(busy(node) for node in selected_nodes):
                             backfill_now.append((job, selected_nodes))
+                            started_nodes.update(selected_nodes)
 
                     recompute_bf_max_reqtime = False
 
