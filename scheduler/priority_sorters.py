@@ -20,6 +20,40 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
+import math
+
+
+def job_size_factor(nodes, cpus, time_limit, node_count, cluster_cpus, favor_small, size_relative):
+    """
+    SLURM's job size factor, from 0 to 1 (SLURM 24.05,
+    src/plugins/priority/multifactor/priority_multifactor.c:2114-2182).
+
+    nodes and cpus are the job's; time_limit is in minutes. node_count and
+    cluster_cpus count every node in slurm.conf, including nodes in
+    partitions the simulation leaves out. favor_small is PriorityFavorSmall;
+    size_relative is PriorityFlags=SMALL_RELATIVE_TO_TIME. Divisions are
+    floating point as in SLURM's C (a time limit of 0 gives infinity, so the
+    factor clips to 1, or to 0 when favouring small jobs).
+    """
+    if size_relative:
+        # The job's size in CPUs (at least its nodes at the cluster's average
+        # CPUs per node), per minute of time limit, as a share of the cluster
+        factor = max(nodes * cluster_cpus / node_count, cpus)
+        factor = factor / time_limit if time_limit else math.inf
+        factor /= cluster_cpus
+        if favor_small:
+            factor = 1.0 - factor
+    elif favor_small:
+        factor = (node_count - nodes) / node_count if node_count > nodes else 0
+        if cpus:
+            factor = (factor + (cluster_cpus - cpus) / cluster_cpus) / 2
+    else:  # favour large jobs (SLURM's default)
+        factor = nodes / node_count
+        if cpus:
+            factor = (factor + cpus / cluster_cpus) / 2
+    return min(max(factor, 0.0), 1.0)
+
+
 class MFPrioritySorter:
     """
     Multifactor Priority sorting.
@@ -40,8 +74,8 @@ class MFPrioritySorter:
     def __init__(
         self, init_time, 
         size_weight, age_weight, fairshare_weight, max_age, partition_weight,
-        qos_weight, no_partition_priority_tiers, fairtree, total_nodes,
-        site_factor=None
+        qos_weight, no_partition_priority_tiers, fairtree, node_count, cluster_cpus,
+        site_factor=None, favor_small=False, size_relative=False,
     ):
         """
         Initialize the priority sorter.
@@ -56,25 +90,22 @@ class MFPrioritySorter:
             qos_weight: PriorityWeightQOS - scales the contribution of the quality of service factor.
             no_partition_priority_tiers: Boolean; if True then all partitions have the same priority.
             fairtree: the fairtree used in the fairshare algorithm.
-            total_nodes: Total number of nodes (used to normalize the job size weight).
+            node_count: The number of nodes in slurm.conf (the whole cluster,
+                        not only the simulated partitions), for the job size factor.
+            cluster_cpus: The effective CPUs of those nodes, for the job size factor.
             site_factor: A site-factor plug-in (see site_factor.py), or None. Its
                          value for a job is added to the priority without a weight.
+            favor_small: PriorityFavorSmall - the job size factor favours small jobs.
+            size_relative: PriorityFlags=SMALL_RELATIVE_TO_TIME - the job size
+                           factor is divided by the job's time limit.
         """
 
-        self.size_weight = size_weight // total_nodes
-        """
-        Normalize the Job Size weight by the total number of nodes,
-        So the maximum contribution is equal to the size_weight
+        self.size_weight = size_weight
+        self.node_count = node_count
+        self.cluster_cpus = cluster_cpus
+        self.favor_small = favor_small
+        self.size_relative = size_relative
 
-        NOTE: This should be a floating point number, but it
-        makes the arithmetic much more computationally expensive,
-        and rounding to an int only affects the fifth significant
-        digit of the weight, so this shouldn't change results too much.
-        And, calculating the size priority factor has taken 11% of the
-        total computation time, so eliminating this extra computation
-        is significant.
-        """
-        
         self.age_weight = age_weight
         """
         The age contribution gets normalized by the max age later.
@@ -151,6 +182,7 @@ class MFPrioritySorter:
         use_qos = self._qos_priority in factors
         use_site = self._site_priority in factors
         size_weight, age_weight, max_age = self.size_weight, self.age_weight, self.max_age
+        size_factor = self._size_factor
         fairshare_weight, assocs = self.fairshare_weight, self.fairtree.assocs
         partition_weight, qos_weight = self.partition_weight, self.qos_weight
         fairshare_terms = {}
@@ -159,7 +191,7 @@ class MFPrioritySorter:
         def key(job):
             terms = []
             if use_size:
-                terms.append(min(job.nodes / 256, 1) * size_weight)
+                terms.append(size_factor(job) * size_weight)
             if use_age:
                 terms.append(
                     min((time - job.launch_time).total_seconds() / max_age, 1) * age_weight
@@ -209,7 +241,19 @@ class MFPrioritySorter:
         """
         Returns the contribution of the job's size to it's priority.
         """
-        return min(job.nodes / 256, 1) * self.size_weight
+        return self._size_factor(job) * self.size_weight
+
+    def _size_factor(self, job):
+        """
+        The job's size factor (job_size_factor). The sim allocates whole
+        nodes, so the job's CPUs are its nodes' CPUs: SLURM's count for a
+        whole-node job once its first node test has run (#32).
+        """
+        return job_size_factor(
+            job.nodes, job.nodes * job.partition.cpus_per_node,
+            math.ceil(job.reqtime.total_seconds() / 60) if self.size_relative else None,
+            self.node_count, self.cluster_cpus, self.favor_small, self.size_relative,
+        )
 
     def _fairshare_priority(self, job):
         """

@@ -67,7 +67,12 @@ def options(pairs):
 # config.py reads) when it cleans a slurm.conf for sharing, so add an option
 # here when the reader starts to use it.
 definition_options = {
-    "nodename": ("feature", "features", "weight"),
+    "nodename": (
+        "feature", "features", "weight",
+        # CPUs per node, for the job size factor's cluster totals (#32)
+        "cpus", "procs", "boards", "sockets", "socketsperboard", "corespersocket",
+        "threadspercore", "corespeccount", "cpuspeclist",
+    ),
     "nodeset": ("feature", "nodes"),
     "partitionname": ("maxtime", "nodes", "priorityjobfactor", "prioritytier", "qos"),
 }

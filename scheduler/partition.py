@@ -53,7 +53,7 @@ class Partitions:
     add_free_block
     get_partition_by_name
     """
-    def __init__(self, nid_data, partition_data):
+    def __init__(self, nid_data, partition_data, node_cpus=None):
         """
         Initialize the Partitions.
 
@@ -77,6 +77,8 @@ class Partitions:
                "prio_jobfactor" : prio_jobfactor, Partition factor used by priority/multifactor plugin in calculating job priority.
                "qos_name": the qos listed with the partition in slurm.conf (None if none). This is used for tracking qos-based resource limits.
                }
+        node_cpus: {nid: effective CPUs} (SlurmDataReader.get_node_cpus), which
+               sets each partition's cpus_per_node; None leaves it unset.
         """
 
         # self.partitions = {
@@ -124,6 +126,10 @@ class Partitions:
         # add_node (PT2, #24): the keys are unique, so the order is the same.
         for partition in self.partitions:
             partition.nodes.sort(key=lambda node: (node.weight, node.nid))
+            if node_cpus is not None and partition.nodes:
+                partition.cpus_per_node = (
+                    sum(node_cpus[node.nid] for node in partition.nodes) / len(partition.nodes)
+                )
 
         print_and_log(logger, "Using partitions:")
         print_and_log(logger, ' Partition Name | Priority Tier | Priority Weight | # of Nodes Available ')
@@ -206,6 +212,10 @@ class Partition:
         self.qos_name = qos_name # The QOS listed with the partition in slurm.conf. This is used for tracking qos-based resource limits.
 
         self.nodes = [] # List of all nodes available to this partition 
+        # The mean effective CPUs of this partition's nodes (set by Partitions).
+        # The sim allocates whole nodes, so a job's CPU count is nodes x this,
+        # as for SLURM's whole-node jobs; exact when the nodes are alike (#32).
+        self.cpus_per_node = None
         self._stable_hash = int.from_bytes(
             hashlib.blake2b(self.name.encode(), digest_size=8).digest(), "big"
         )

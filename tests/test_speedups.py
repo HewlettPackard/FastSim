@@ -111,7 +111,8 @@ def reference_key(sorter, job):
 def fake_jobs(n, seed):
     rng = random.Random(seed)
     assocs = {f"a{i}": SimpleNamespace(fairshare_factor=rng.random()) for i in range(7)}
-    partitions = [SimpleNamespace(priority_weight=rng.random(), priority_tier=rng.randint(1, 2))
+    partitions = [SimpleNamespace(priority_weight=rng.random(), priority_tier=rng.randint(1, 2),
+                                  cpus_per_node=rng.choice([64, 104, 101.5]))
                   for _ in range(3)]
     qos = [SimpleNamespace(priority=rng.choice([0, 0.5, rng.random()])) for _ in range(3)]
     jobs = []
@@ -120,6 +121,7 @@ def fake_jobs(n, seed):
         jobs.append(SimpleNamespace(
             nodes=rng.choice([1, 2, 255, 256, 600]), assoc=rng.choice(sorted(assocs)),
             partition=rng.choice(partitions), qos=rng.choice(qos),
+            reqtime=datetime.timedelta(minutes=rng.choice([0, 30, 2880])),
             launch_time=NOW - waited, last_submit=NOW - waited - datetime.timedelta(seconds=rng.randint(0, 99)),
             uniq_id=i, site_factor=rng.choice([0, 7, 1234567, rng.random()]),
         ))
@@ -130,12 +132,14 @@ def test_sort_key_is_bit_for_bit_the_factor_functions():
     for enabled in itertools.product([0, 1], repeat=6):
         for tiers in (True, False):
             size, age, fairshare, partition, qos, site = enabled
-            fairtree, jobs = fake_jobs(300, seed=sum(enabled) + 10 * tiers)
+            seed = sum(enabled) + 10 * tiers
+            fairtree, jobs = fake_jobs(300, seed=seed)
             sorter = MFPrioritySorter(
                 NOW, size * 5000, age * 1000, fairshare * 20000, datetime.timedelta(days=14),
                 partition * 3000, qos * 10000, no_partition_priority_tiers=not tiers,
-                fairtree=fairtree, total_nodes=2000,
+                fairtree=fairtree, node_count=2000, cluster_cpus=210000,
                 site_factor=SimpleNamespace() if site else None,
+                favor_small=bool(seed % 2), size_relative=bool(seed // 2 % 2),
             )
             sorter.time = NOW
             key = sorter._sort_key()

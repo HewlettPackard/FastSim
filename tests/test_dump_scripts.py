@@ -39,7 +39,7 @@ PriorityDecayHalfLife=14-0
 SchedulerParameters=bf_window=2880,bf_continue
 Prolog=/home/opsadmin/prolog.sh
 NodeName=DEFAULT Weight=1 NodeAddr=10.0.1.1 Features=cpu
-NodeName=n[1-3] RealMemory=1000
+NodeName=n[1-3] CPUs=8 RealMemory=1000
 NodeName=n4 Weight=5 Features=cpu,bigmem NodeHostname=bignode.site.example
 NodeSet=big Feature=bigmem
 PartitionName=p Nodes=ALL MaxTime=2-00:00:00 PriorityTier=1 AllowAccounts=physics,chem Default=YES
@@ -431,7 +431,7 @@ def test_slurm_conf_keeps_only_what_fastsim_reads(raw_dump, tmp_path):
         "PriorityDecayHalfLife=14-0\n"
         "SchedulerParameters=bf_window=2880,bf_continue\n"
         "NodeName=DEFAULT Weight=1 Features=cpu\n"
-        "NodeName=n[1-3]\n"
+        "NodeName=n[1-3] CPUs=8\n"
         "NodeName=n4 Weight=5 Features=cpu,bigmem\n"
         "NodeSet=big Feature=bigmem\n"
         "PartitionName=p Nodes=ALL MaxTime=2-00:00:00 PriorityTier=1\n"
@@ -444,7 +444,10 @@ def test_slurm_conf_keeps_only_what_fastsim_reads(raw_dump, tmp_path):
             "resv_dump_historic": None, "job_dump": None, "qos_dump": None, "dump_time": None,
             "impromptu_reservation_names": [],
         }))
-        return reader.get_node_and_partition_data_from_slurm_conf(["p", "q"]), read_slurm_conf_params(conf)
+        return (
+            (reader.get_node_and_partition_data_from_slurm_conf(["p", "q"]), reader.get_node_cpus()),
+            read_slurm_conf_params(conf),
+        )
     (raw_parts, raw_params), (clean_parts, clean_params) = read(raw_dump / "slurm.conf"), read(clean)
     assert raw_params == clean_params
     assert repr(raw_parts) == repr(clean_parts)

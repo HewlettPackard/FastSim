@@ -219,7 +219,10 @@ class Controller:
         """
 
         print_and_log(self.print_log, 'Initializing Partitions.'.rjust(100,'.'))
-        self.partitions = Partitions(nid_data, partition_data)
+        # Effective CPUs of every node in slurm.conf (the whole cluster, for
+        # the job size factor)
+        node_cpus = self.data_reader.get_node_cpus()
+        self.partitions = Partitions(nid_data, partition_data, node_cpus)
         """
         - Create all Partition and Node objects from nid_data and partition_data
         - Populate the set of Partition objects.
@@ -257,8 +260,12 @@ class Controller:
             self.config.PriorityWeightFairshare, self.config.PriorityMaxAge,
             self.config.PriorityWeightPartition, self.config.PriorityWeightQOS,
             len({ partition.priority_tier for partition in self.partitions.partitions }) == 1,
-            self.fairtree, len(self.partitions.nodes),
+            self.fairtree, len(node_cpus), sum(node_cpus.values()),
             site_factor=load_site_factor_plugin(self.config),
+            favor_small=self.config.PriorityFavorSmall,
+            size_relative="SMALL_RELATIVE_TO_TIME" in {
+                flag.strip().upper() for flag in str(self.config.PriorityFlags).split(",")
+            },
         )
         """
         Initialize the Multifactor Priority sorter we will use to sort the queue.

@@ -60,6 +60,55 @@ def _column(df, values):
     return pd.Series(values, index=df.index)
 
 
+def node_effective_cpus(node_options, node_names=""):
+    """
+    A slurm.conf NodeName line's CPUs per node, less its specialized cores,
+    as slurmctld counts them (SLURM 24.05: _parse_nodename in
+    src/common/read_config.c, cpus_efctv in src/common/node_conf.c).
+    `node_options` has lowercase keys.
+
+    CPUs= (or Procs=) when given, else Sockets x CoresPerSocket x
+    ThreadsPerCore, where Sockets defaults to Boards x SocketsPerBoard, to
+    CPUs / (CoresPerSocket x ThreadsPerCore), or to Boards. A CPUs= that is
+    none of Sockets, Sockets x CoresPerSocket or the full product is reset to
+    the full product, as SLURM does. CoreSpecCount takes away that many
+    cores' threads. CpuSpecList is not modelled: it is ignored, with a
+    warning.
+    """
+    def count(*keys, default=None):
+        for key in keys:
+            if key in node_options:
+                return max(int(node_options[key]), 1)  # SLURM resets 0 to 1
+        return default
+
+    cpus = count("cpus", "procs")
+    boards = count("boards", default=1)
+    cores = count("corespersocket", default=1)
+    threads = count("threadspercore", default=1)
+    sockets_per_board = count("socketsperboard")
+    sockets = None if sockets_per_board else count("sockets")
+    if sockets is None:
+        if sockets_per_board:
+            sockets = boards * sockets_per_board
+        elif cpus and cpus >= cores * threads and cpus % (cores * threads) == 0:
+            sockets = cpus // (cores * threads)
+        else:
+            sockets = boards
+    if cpus is None or cpus not in (sockets, sockets * cores, sockets * cores * threads):
+        cpus = sockets * cores * threads
+
+    core_spec = int(node_options.get("corespeccount", 0))
+    if core_spec >= sockets * cores:
+        core_spec = 1
+    if "cpuspeclist" in node_options:
+        print_and_log(logger,
+            f"Warning: slurm.conf NodeName={node_names} CpuSpecList is not modelled: "
+            "its CPUs count towards the cluster's CPUs"
+        )
+        core_spec = 0  # SLURM ignores CoreSpecCount alongside CpuSpecList
+    return cpus - core_spec * threads
+
+
 def read_supplementary_reservations(path):
     """
     Read a supplementary reservations file (columns job_id, reservation and,
@@ -344,6 +393,19 @@ class SlurmDataReader:
             name: timelimit_str_to_timedelta(partition_options.get("maxtime", "UNLIMITED"))
             for name, partition_options in self._slurm_conf_definitions()["partitionname"]
         }
+
+    def get_node_cpus(self):
+        """
+        Return {node ID: effective CPU count} for every node in slurm.conf,
+        including nodes in partitions the simulation leaves out: SLURM's job
+        size factor counts the whole cluster (#32). See node_effective_cpus.
+        """
+        node_cpus = {}
+        for node_names, node_options in self._slurm_conf_definitions()["nodename"]:
+            cpus = node_effective_cpus(node_options, node_names)
+            for nid in expand_hostlist(node_names):
+                node_cpus[nid] = cpus
+        return node_cpus
 
     def _expand_node_list(self, node_list, nodesets, all_nids):
         """
