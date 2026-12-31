@@ -162,7 +162,7 @@ def test_remove_job_removes_that_job_and_keeps_the_order():
 
 def old_node_schedules(reader, nid, df_events, df_resv):
     """The per-node filters gather_node_data_from_events_resv_and_conf used before DR10."""
-    down = [[r.TimeStart, r.Duration, r.State, r.Reason]
+    down = [[r.TimeStart, r.TimeEnd, r.State, r.Reason]
             for _, r in df_events.loc[(df_events.Id == nid)].iterrows()]
     down = reader.merge_adjacent_down_events(down)
     down.sort(key=lambda schedule: schedule[0], reverse=True)
@@ -188,7 +188,7 @@ def test_node_schedules_are_what_the_per_node_filters_gave(tmp_path):
     df_events = pd.DataFrame({
         "Id": ["n2", "n1", "n2", "n1", "n3"],
         "TimeStart": [t + 5 * hour, t + 2 * hour, t + 1 * hour, t + 1 * hour, t],
-        "Duration": [hour, hour, 4 * hour, hour, 2 * hour],
+        "TimeEnd": [t + 6 * hour, t + 3 * hour, t + 5 * hour, t + 2 * hour, t + 2 * hour],
         "State": ["DOWN", "DOWN", "DOWN", "DRAIN", "DOWN"],
         "Reason": ["a", "b", "c", "d", "e"],
     })

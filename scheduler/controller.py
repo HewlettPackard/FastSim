@@ -151,7 +151,7 @@ class Controller:
         Get node and partition data
         nid_data[nid] = { nid is the node name
                "weight" : nid_weight[nid], node weight (used by the scheduler when selecting nodes for jobs)
-               "down_schedule" : down_schedule, a list of events when the node is down, with start time, duration, state, and reason
+               "down_schedule" : down_schedule, a list of events when the node is down, with start time, end time, state, and reason
                "resv_schedule" : resv_schedule, a list of reservations for this node
                "partitions" : nid_partitions[nid], the list of partitions the node is available to
            }
@@ -313,7 +313,7 @@ class Controller:
         """
         An ordered list of nodes that will go down at some point. Some nodes
         will go down multiple times; node.down_schedule is a list of those down
-        events (start time, duration, state, reason), sorted by start time 
+        events (start time, end time, state, reason), sorted by start time 
         in descending order. So this nodes_that_will_go_down list is sorted by node event
         start time such that the last node in the list has the earliest down
         time. We then can pop the node off the end of the list when we want
@@ -1778,6 +1778,7 @@ class Controller:
         # nodes that will be added back into nodes_that_will_go_down, and capture
         # the current number of down nodes
         _nodes_that_will_go_down, orig_len_down_nodes = set(), len(self.down_nodes)
+        resort_down_nodes = False
 
         # Handle nodes scheduled to go down
         # This is tricky for nodes that have jobs running on them. In reality, these
@@ -1788,8 +1789,8 @@ class Controller:
         #
         # The way this is handled is:
         # 1) If the node has no job running on it, put it in the down state
-        # 2) If the node is already down, add this new down event to the end of the current
-        #    down event. This occurs because the simulator can add down times to nodes (see below)
+        # 2) If the node is already down (overlapping events), keep it down until the
+        #    later of the two events' ends
         # 3) If a job is running on this node, and there is another node available to this job that 
         #    is currently free, put this node in the down state, and swap in that available node for 
         #    this one.
@@ -1810,11 +1811,17 @@ class Controller:
 
             node = self.nodes_that_will_go_down.pop()
 
-            # If the node is *already* down, just re-queue its next
-            # down event after it comes back up.
+            # If the node is *already* down, the events overlap: it stays
+            # down until the later of the two ends. (One node's events never
+            # overlap in SLURM's records, which close the open event before
+            # opening the next; only other input reaches this.)
             if node.down:
-                node.down_schedule[-1][0] = node.up_time # shift to next up
-                _nodes_that_will_go_down.add(node)
+                down_end = node.down_schedule.pop()[1]
+                if down_end > node.up_time:
+                    node.up_time = down_end
+                    resort_down_nodes = True
+                if node.down_schedule:
+                    _nodes_that_will_go_down.add(node)
                 continue
 
             # If a job is running here, try to honor the historical
@@ -1897,9 +1904,11 @@ class Controller:
 
                     self.queue.all_jobs.append(new_job)
 
-            # Bring the node down as required by history
+            # Bring the node down as required by history, until the event's
+            # real end (R10, #28): in SLURM a node comes back when it is
+            # resumed, at the event's TimeEnd; there is no duration.
             down_entry = node.down_schedule.pop()
-            up_time = self.time + down_entry[1]
+            up_time = down_entry[1]
 
             self.partitions.remove_free_block(node)
             node.set_down(up_time)
@@ -1923,7 +1932,7 @@ class Controller:
             self.bf_queue = []
 
         # If there have been nodes added to the list of down nodes, sort the down nodes list.
-        if len(self.down_nodes) != orig_len_down_nodes:
+        if len(self.down_nodes) != orig_len_down_nodes or resort_down_nodes:
             # self.down_nodes.sort(key=lambda node: node.up_time, reverse=True)
             self.down_nodes.sort(key=lambda node: (node.up_time, node.nid), reverse=True)
 
