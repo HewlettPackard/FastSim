@@ -80,11 +80,10 @@ Pdefault: 600
 # file, relative to the repo root or absolute, whose value is added to each
 # job's priority without a weight. Its parameters are its own; see the
 # plug-in's docstring and the README. Unset: no site factor.
-# The power plug-in also needs these two inputs (pickles keyed by job_array_id):
-# predicted_power: "../power_data/predicted_power.pkl"      # predicted power per node (W)
-# predicted_runtime: "../power_data/predicted_runtime.pkl"  # predicted runtime (s)
 # PrioritySiteFactorPlugin: plugins/power_site_factor.py
 # PrioritySiteFactorParameters:
+#   predicted_power: power_data/predicted_power.pkl      # pickle keyed by job_array_id: W per node
+#   predicted_runtime: power_data/predicted_runtime.pkl  # pickle keyed by job_array_id: seconds
 #   max_points: 764730000   # e.g. the sum of the PriorityWeight* values, so it dominates
 #   p_min: 0
 #   p_max: 800

@@ -125,6 +125,10 @@ _HPE_MODES = (
     "the ARCHER2/LUMI sliding-reservation and blade-down modes were removed; "
     "give a site's reservations and node events in the dumps"
 )  # #21
+_PREDICTIONS = (
+    "job predictions are the power plug-in's own input: set them under "
+    "PrioritySiteFactorParameters (predicted_power, predicted_runtime); see the README"
+)  # #60
 removed_options = {
     **dict.fromkeys((
         "PriorityWeightPower", "power_weight", "power_alpha", "power_beta", "power_gamma",
@@ -133,6 +137,8 @@ removed_options = {
     "system": "node names are read as standard SLURM hostlists on every system",  # #21
     "hpe_restrictlong_sliding_reservations": _HPE_MODES,
     "nodes_down_in_blades": _HPE_MODES,
+    "predicted_power": _PREDICTIONS,
+    "predicted_runtime": _PREDICTIONS,
 }
 
 # These are Slurm configurable parameters, but not yet implemented.

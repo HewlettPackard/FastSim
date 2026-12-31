@@ -23,6 +23,12 @@ raising ValueError on bad or unknown ones. The plug-in it returns has
         the pending jobs. ended_jobs are the jobs that ended since the last
         call, in the order they ended.
 
+Any outside data a plug-in needs is its own to read, from paths in its
+parameters, as in SLURM, where slurmctld only stores the parameter string
+(#60). A plug-in looks a job up by `job.trace_jid`: the trace job ID, which
+a job split off when a node goes down keeps, as a requeued SLURM job keeps
+its ID. Relative paths are best read from REPO_ROOT, as the plug-in path is.
+
 Plug-ins live outside scheduler/ (the repo's plugins/ directory, or
 anywhere else): no plug-in code belongs in core.
 """

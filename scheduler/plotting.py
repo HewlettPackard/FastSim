@@ -956,12 +956,12 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
     print(" 13) Cluster Power Usage Over Time (MW)")
     # Build event streams (+power at job start, −power at job end), then cumulative sum.
     # We pick the most reliable per-node power column available:
-    #   prefer 'true_node_power', else 'node_power', else 'predicted_power'.
+    #   prefer 'true_node_power', else 'node_power'.
     def _pick_power_col(df: pd.DataFrame) -> str:
-        for c in ("true_node_power", "node_power", "predicted_power"):
+        for c in ("true_node_power", "node_power"):
             if c in df.columns:
                 return c
-        raise KeyError("No power column found in DataFrame (looked for true_node_power/node_power/predicted_power).")
+        raise KeyError("No power column found in DataFrame (looked for true_node_power/node_power).")
 
     p_true = _pick_power_col(true_jobs_df)
     p_sim  = _pick_power_col(sim_spans)

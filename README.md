@@ -42,7 +42,7 @@ FastSim models (approximately):
 - Advanced reservations (from both current and historical reservation dumps)
 - Backfilling (time-sliced approximation intended to match “throughput” behavior)
 - Node state events (drain/down/up handling with pragmatic approximations)
-- Optional site-factor priority plug-ins, including a power-aware one (requires predicted power + runtime inputs)
+- Optional site-factor priority plug-ins, including a power-aware one (reads its own predicted power + runtime inputs)
 
 ---
 
@@ -324,19 +324,30 @@ factor at submit) and `update(now, pending_jobs, ended_jobs)` (may assign
 `job.site_factor` for pending jobs). See `scheduler/site_factor.py`. When a
 plug-in is loaded, the results gain a `site_factor` column.
 
+As in SLURM, where `slurmctld` only stores the parameter string, any outside
+data a plug-in needs is its own to read, from paths in its parameters. It
+looks a job up by `job.trace_jid`, the trace job ID; a job split off when a
+node goes down (`resub_*`) keeps its original job's, as a requeued SLURM job
+keeps its ID.
+
 `plugins/power_site_factor.py` is the power-aware factor. By the time of
 day, it favours jobs with high or low predicted power per node, up to
 `max_points` priority points. A job without a prediction uses the mean
 measured power of the jobs that ended in the last day (or `Pdefault`), and
-its time limit for runtime. It needs:
+its time limit for runtime. Its predictions are two of its parameters
+(relative paths are read from the repo root):
 
-- `predicted_power` — path to a pickle of job IDs (`job_array_id`) → predicted power per node (W)
-- `predicted_runtime` — path to a pickle of job IDs → predicted runtime (s)
+- `predicted_power` — path to a pickle with columns `job_array_id` (the trace JobID, e.g. `1234567` or `1234567_3`) and `predicted_power` (W per node)
+- `predicted_runtime` — the same with `predicted_runtime` (s)
 
-See the plug-in's docstring for its parameters and `configs/kestrel_conf.yaml`
-for an example. The old options (`power_weight`, `power_alpha`/`beta`/`gamma`,
-`power_time_boost_*`, `Pmin`/`Pmax`, `re_fp`, `power_model`) are rejected, and
-slurm.conf's `PriorityWeightPower` (not a SLURM option) is not read.
+See the plug-in's docstring for its other parameters and
+`configs/kestrel_conf.yaml` for an example. The old options (`power_weight`,
+`power_alpha`/`beta`/`gamma`, `power_time_boost_*`, `Pmin`/`Pmax`, `re_fp`,
+`power_model`) are rejected, and slurm.conf's `PriorityWeightPower` (not a
+SLURM option) is not read. So are the top-level `predicted_power` and
+`predicted_runtime` keys (#60): the simulator itself no longer reads
+predictions, and its results and power log no longer carry them. For
+predicted power over time, see post-processing's `--predicted-power`.
 
 ---
 
@@ -501,7 +512,7 @@ Requests are JSON objects:
 
 In offline mode, FastSim writes a pickle (Pandas DataFrame) containing the simulated job history (completed jobs). The columns are derived from the internal Job object and typically include fields like:
 
-- `jid`, `user`, `account`, `name`
+- `jid`, `trace_jid` (the trace job whose work it carries: `jid` itself, or the original job's for a `resub_*` job), `user`, `account`, `name`
 - `submit`, `start`, `end`, `runtime`, `reqtime`
 - `resubmit` (for jobs held at a QOS submit limit)
 - `nodes`, `assigned_nodes`, `node_changes`
@@ -509,7 +520,7 @@ In offline mode, FastSim writes a pickle (Pandas DataFrame) containing the simul
 - `reason`, `state`, `cancel`, `cancelled_t`
 - `wait_history` (timestamps + reasons)
 - `node_timeline` (for jobs affected by down-node behavior)
-- `predicted_power`, `predicted_runtime`, `true_node_power`, etc. (if present)
+- `node_power`, `true_node_power` (measured power per node, W); `site_factor` when a site-factor plug-in is loaded
 - `ignore_in_eval` (`True` for jobs marked as not suitable for evaluation, otherwise `False`)
 
 Every value is a plain Python, NumPy, pandas or datetime value (or a list/tuple/dict of them), so a results pickle loads with pandas alone — no need for `scheduler/` on the path:
@@ -554,7 +565,8 @@ Text columns are stored as Python objects, with `None` for a missing value, whic
 | `sim_segments_df.pkl` | stretch of a simulated job or `resub_*` piece during which its nodes did not change | `start`, `end`, `nodes`, `assigned_nodes` (built from `node_changes`), `piece` (`job` or `resub`), `segment` (the trace job's stretches in order) |
 | `compare_df.pkl` | trace job | the trace and simulated times side by side |
 | `summary.csv` | cohort and source (trace or sim) | the end-of-run summary |
-| `jobs_df_processed.pkl` | results row | the results with `root_jid` (the trace job the row belongs to), `cohort`, and the initial-state jobs' real times |
+| `sim_predicted_power.csv` (with `--predicted-power`) | time the sim's predicted power changes | `predicted_power_usage` (MW): the running segments' predicted power per node × nodes |
+| `jobs_df_processed.pkl` | results row | the results with `root_jid` (the trace job the row belongs to: the results' `trace_jid`), `cohort`, and the initial-state jobs' real times |
 
 Every dataframe has a `cohort` column:
 
@@ -567,6 +579,7 @@ Every dataframe has a `cohort` column:
 - The wait figures (1–7) leave out the jobs running at `sim_start`, and figures 4–7 use `window_wait_time`. The simulator's node use and power figures (8, 9, 15, 17) come from `sim_segments_df`; the queue figures use the per-job dataframes.
 - Use the run's own `sim_start` and `sim_end`. The initial-state jobs are the ones with a `submit_priority`, and their submits are `sim_start` − 1 s (running) or + 5 s (queued). If those don't match `--sim-start`, post-processing stops with an error. `plotting.py` uses both as the time-axis range.
 - `--bd-threshold` (minutes, default 60) should match the run's `bd_threshold`.
+- `--predicted-power FILE` (the power plug-in's `predicted_power` pickle) writes the sim's predicted power over time, from `sim_segments_df`, so a shrunk job counts only the nodes it still holds. Jobs without a prediction are left out, and the count is printed. Before #60 the simulator wrote this to its power log as `predicted_power_usage`.
 - `--out-root DIR` puts the output directory under `DIR` (`run(..., out_root=DIR)` from Python). `plotting.py` writes the figures to `<name of --results-dir>/` in the repo's `figures/`, and `--fig-root DIR` puts them under `DIR` instead. The defaults are the repo's own `processed_results/` and `figures/`, both ignored by git, whichever directory you run from. A relative `--out-root` or `--fig-root` is taken from the current directory, like any command-line path.
 
 ---
