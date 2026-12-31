@@ -37,7 +37,8 @@ If you use FastSim in academic work, please cite:
 FastSim models (approximately):
 
 - Multi-factor priority ordering (age / fairshare / job size / partition / QOS)
-- Fairshare via an association tree with decay
+- Fairshare via an association tree with decay, ranked by SLURM's Fair Tree
+  rules (users with equal LevelFS tie, including users with no usage)
 - QOS & association limits (e.g., MaxJobs / MaxSubmit… in a simplified form)
 - Advanced reservations (from both current and historical reservation dumps)
 - Backfilling (time-sliced approximation intended to match “throughput” behavior)

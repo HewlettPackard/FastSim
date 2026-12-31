@@ -26,9 +26,6 @@ from collections import defaultdict
 import pandas as pd
 import numpy as np
 
-# NOTE Assuming that users appear on the at levels where there are only other users (other leaf
-# nodes). This is relevant to tie breakers on mixed account user levels
-
 # See https://slurm.schedmd.com/fair_tree.html#fairshare for a description
 # of the fairshare algorithm.
 
@@ -52,10 +49,12 @@ class Root:
         Initial usage of the Root association.
         """
 
-        self.new_child_usage = False
+        self.new_child_usage = True
         """
         This is a boolean that signifies the usage has changed for 
-        the children of this node.
+        the children of this node. It starts True so that the first
+        calculation sorts the children, as SLURM sorts every sibling list
+        on every pass (#31).
         """
 
         self.children = []
@@ -135,10 +134,12 @@ class Account:
         The usage already incurred by this Account.
         """
 
-        self.new_child_usage = False
+        self.new_child_usage = True
         """
         This is a boolean that signifies the usage has changed for 
-        the children of this node.
+        the children of this node. It starts True so that the first
+        calculation sorts the children, as SLURM sorts every sibling list
+        on every pass (#31).
         """
 
         self.children = []
@@ -360,11 +361,6 @@ class FairTree:
         level within each level list. Initialized as one level with only the root node.
         """
 
-        self._tie_eps = 1e-12  
-        """
-        Stable, conservative tolerance for LevelFS ties
-        """
-
         # Populate self.levels with nodes at each level.
         current_level = 0
         while(len(self.levels) > current_level): # If no children were added at the previous level, then
@@ -497,55 +493,41 @@ class FairTree:
             for node in level:
                 node.usage *= remaining_proportion
 
-    def _tree_traversal(self, current_node, rank=-1, last_leaf_levelfs=None, tie_cnt=0):
+    def _tree_traversal(self, current_node, ranking=None, account_tied=False):
         """
-        Recursively compute levelFS and sort (decay past usages as we go)
+        Recursively compute LevelFS, sort each account's children and give
+        every user its fairshare factor, as SLURM's Fair Tree does
+        (_calc_tree_fs in src/plugins/priority/multifactor/fair_tree.c,
+        24.05).
 
-        NOTE: Ties between sibling users handled properly but not implemented ties 
-              between accounts (merge children and sort)
+        Users are ranked in the order of the traversal. The tie rules are
+        SLURM's (#31):
+        - a child ties only with its previous sibling, and only if their
+          LevelFS are exactly equal. Two users with no usage both have
+          LevelFS inf, and tie;
+        - the first child of an account that tied with its previous sibling
+          starts tied (account_tied), so it shares the previous rank;
+        - tied users share a rank, and the next untied user's rank counts
+          every user before it (competition ranking).
+        SLURM's _merge_accounts never runs in 24.05: _count_tied_accounts
+        stops at the first account after the tied one ("if
+        (!next_assoc->user) break"), so it always returns 0. Tied accounts
+        are therefore not merged here either.
 
         Arguments:
-        - current_node: starts with the root node
-        - rank: the current rank
-        - last_leaf_levelfs: the LevelFS of the last leaf that was encountered
-        - tie_cnt: the current number of ties at the current LevelFS
-
-        Returns:
-        - rank: the current rank
-        - last_leaf_levelfs: the LevelFS of the last leaf that was encountered
-        - tie_cnt: the current number of ties at the current LevelFS
+        - current_node: the Root or an Account; starts with the root node
+        - ranking: [rank, users ranked so far], shared by the whole traversal
+        - account_tied: whether this account tied with its previous sibling
         """
-        # If the current node is a leaf (it is a User node)
-        # We need to calculate the fairshare factor for this node.
-        if current_node.is_leaf:
-            # if current_node.levelfs == last_leaf_levelfs:
-            if last_leaf_levelfs is not None and abs(current_node.levelfs - last_leaf_levelfs) <= self._tie_eps:
-                # Increment the tie count when there is a tie
-                tie_cnt += 1 
-            else:
-                # Only increment the rank when there is no longer a tie
-                rank += 1 + tie_cnt 
+        if ranking is None:
+            ranking = [0, 0]
 
-                # Reset tie count
-                tie_cnt = 0 
-
-                # Set the last_leaf_levelfs to the current node's LevelFS
-                last_leaf_levelfs = current_node.levelfs
-
-            # Calculate the FairShare factor for this node.
-            # tot_num_assocs was calculated when the tree was initialized.
-            current_node.fairshare_factor = 1.0 - rank / self.tot_num_assocs
-
-            # Since we are at a leaf node, go back up the tree.
-            return rank, last_leaf_levelfs, tie_cnt
-
-        # Handling Account nodes.
         # Avoid re-sorting when order of this node's children is unchanged
         # It's not possible for the order to change if the usage of the children 
         # hasn't been updated. When the usage of any of the Account node's children
         # has been updated, the new_child_usage boolean will be set to True.
         # See https://slurm.schedmd.com/fair_tree.html
-        if current_node.new_child_usage: 
+        if current_node.new_child_usage:
             # Calculate total shares and usage for all children of this node
             total_shares = 0
             total_usage = 0
@@ -566,18 +548,24 @@ class FairTree:
             # So we reset this flag to False
             current_node.new_child_usage = False
 
-            # Sort these children by their LevelFS
-            current_node.children.sort(key=lambda node: (node.levelfs, node.name), reverse=True)
-
-        # Now that the children are sorted, we can traverse them in order.
-        for child_node in current_node.children:
-            rank, last_leaf_levelfs, tie_cnt = self._tree_traversal(
-                child_node, rank=rank, last_leaf_levelfs=last_leaf_levelfs, tie_cnt=tie_cnt
+            # Sort by LevelFS, highest first, then users before accounts
+            # (_cmp_level_fs). The name only makes the order deterministic.
+            current_node.children.sort(
+                key=lambda node: (node.levelfs, node.is_leaf, node.name), reverse=True
             )
 
-        # Once we have traversed all the nodes in the branch of which this node
-        # is the root, go back up the tree.
-        return rank, last_leaf_levelfs, tie_cnt
+        prev_levelfs = None
+        for i, child_node in enumerate(current_node.children):
+            tied = account_tied if i == 0 else child_node.levelfs == prev_levelfs
+            if child_node.is_leaf:
+                if not tied:
+                    ranking[0] = ranking[1]
+                # tot_num_assocs was calculated when the tree was initialized.
+                child_node.fairshare_factor = 1.0 - ranking[0] / self.tot_num_assocs
+                ranking[1] += 1
+            else:
+                self._tree_traversal(child_node, ranking, tied)
+            prev_levelfs = child_node.levelfs
 
     def _update_usages(self, node, usage):
         """
