@@ -624,6 +624,13 @@ keeps the node down for an extra `sim_start − TimeStart`. In the window:
 Fix: clip to the window: start at `max(TimeStart, sim_start)` and end at
 the real `TimeEnd`. Changes output: yes.
 
+Corrected in #28's second PR (`dev/202612310321-node-events-real-end.md`):
+7 of the 38 events are on nodes outside the simulated partitions
+(including the 16.3-day one), so 31 events on 31 simulated nodes matter,
+with extra down time median 38.4 h, max 54.8 h. Clipping `TimeStart` to
+`sim_start` would fire them after the running jobs are placed; the fix
+instead keeps each event's real `TimeEnd` and brings the node back then.
+
 #### C4 — Most ARCHER2/LUMI modes crash (`crash`, confirmed)
 
 Repro calls `handle_hpe_specific_features` with string node IDs, as every
@@ -1267,6 +1274,19 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     start on the first day instead of the third (one of them without
     the plug-in); the rest is knock-on, with signs that differ between
     the two configs. R10 is #28's second PR.
+  - #28's second note (`dev/202612310321-node-events-real-end.md`): R10
+    fixed, and with it the up-time question: a node is back at its
+    event's real `TimeEnd` (SLURM records when the node was resumed and
+    has no duration), not at the firing step plus the duration. Events
+    that began before `sim_start` still fire at the first step, before
+    the running jobs are placed. Node-hours down in the window now match
+    the trace (+51 before, on the 31 pre-window nodes). Against the
+    3a9fbdd baselines: 32,346 / 31,547 starts move (medians 6 min 15 s /
+    2 min 18 s); mean wait 5.101 → 5.202 h / 4.751 → 4.646 h. The
+    pre-window part alone moves 19,189 / 18,158 starts and shortens
+    waits a little on both configs (5.093 / 4.689 h); the seconds the
+    in-window part moves spread from the first day and set the sign,
+    which differs between the configs. #28 is closed.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

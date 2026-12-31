@@ -594,6 +594,8 @@ FastSim includes optimizations (e.g., early termination when the shortest reques
 
 ### Down nodes
 
+A node goes down at the first step at or after its event's `TimeStart` and is back at the first step at or after its `TimeEnd`, as in SLURM, where the end is when the node was resumed. An event that began before `sim_start` takes the node down at the first step, before the jobs running at `sim_start` are placed, and still ends at its real `TimeEnd` (R10, #28).
+
 Drain events are treated as down events (FD1, #42), so a draining node's running jobs don't finish where they are. Down events are handled pragmatically. If the node is idle when it goes down, it is placed in the down state as expected. When a node goes down while running a job, the simulator searches for a replacement node for that job. If no replacement node can be found, the job is shrunk by one node and a new, single-node job is added to the front of the queue with a runtime equal to the remaining runtime for that job. This maintains adherence to the actual historical node down events while minimizing impacts to the queue.
 
 ### Determinism
