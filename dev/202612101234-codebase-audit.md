@@ -1225,6 +1225,21 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     both baselines. The post-processed series matches the old logged total
     except #30's shrink leak (7.36 / 23.32 kW at the end), so R3 drifts the
     old predicted column as it does `power_usage`.
+  - #62's note (`dev/202612302339-dependency-recheck-measured.md`): the
+    every-step dependency re-test stays (decided 2026-12-31). An
+    event-driven version (re-test a waiting job only when a job it waits
+    on, or one with its user and name, starts, ends, is cancelled or is
+    rejected) cut `can_release` calls from 13.9M to 1,804 and was
+    verified identical, but saved only a few percent of wall clock, added
+    about 130 lines and six report call sites in paths #39, #44, #29 and
+    #34 will change, and SLURM itself re-tests every pending job on each
+    scheduling pass. The design and its verification are in the note, to
+    revisit if a trace (e.g. many waiting singletons) makes the loop
+    expensive. Landed: 17 tests pinning dependency releases. New: L6 (a
+    reject or cancel that would release a waiting job, when nothing is
+    left queued or running after it, ends the run first; for #52 or #29)
+    and ND5 (the rest of a shrunk singleton waits for its parent, since
+    `resub_*` jobs share its dependency; for #44).
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
