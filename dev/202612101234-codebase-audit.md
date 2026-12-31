@@ -261,6 +261,16 @@ Reproduced in the R1-fixed run: `p_half` (4 users, deltas −1 to −9) and
   set `job.runtime` (or a separate "ran for" field) on termination.
 - Changes output: yes (QOS holds), plus the power logs.
 
+Corrected in #30's PR (`dev/202612311010-node-down-accounting.md`): the
+leak is real (24 / 16 nodes of per-user quota on 8 users each, on the
+3c0a7b3 baselines without / with the power plug-in), but no job is ever
+held by it on Kestrel. The only node limits are `MaxTRESPU=node=10000` on
+`p_half` and `p_long`, on a machine of about 2,100 nodes, so the "held
+earlier" above didn't happen and the schedule doesn't change. The power
+log does. The 27 `end - start != runtime` rows were the node-down
+terminations, as guessed (21 / 31 on those baselines). `job.runtime` is
+kept: post-processing reads it as the trace runtime.
+
 ### C1 — `Controller(run_logs=None)` crashes on the first step (`crash`, confirmed)
 
 `Controller.__init__` accepts `run_logs=None`, but `_print_stats`
@@ -1287,6 +1297,20 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     waits a little on both configs (5.093 / 4.689 h); the seconds the
     in-window part moves spread from the first day and set the sign,
     which differs between the configs. #28 is closed.
+  - #30's note (`dev/202612311010-node-down-accounting.md`): R3 fixed. A
+    shrink gives the lost node's QOS node quota back as SLURM's resize
+    does (`job_pre_resize_acctg` / `job_post_resize_acctg`: the old
+    allocation leaves the limits, the smaller one is charged) and takes
+    its power out of `power_usage` at once; `total_energy` counts each
+    job's nodes over its `node_timeline` up to its real end. `runtime` is
+    kept (post-processing reads it as the trace runtime). On the 3c0a7b3
+    baselines the leak held no job (Kestrel's only node limit is
+    `node=10000` per user), so the results are identical and only the
+    power log changes (15.56 / 12.68 kW too high at the end before).
+    Fair-share usage at a shrink is left (SLURM charges it at the resize;
+    the sim loses at most 5 node-minutes per shrink; for #44). New: L8 (a
+    job held for good keeps `run_sim` looping forever, since a queued job
+    keeps the run going; for #29).
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
