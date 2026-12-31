@@ -1255,6 +1255,18 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     exactly the depth in the sim, and SLURM doesn't count jobs skipped by
     its earlier checks; no effect on Kestrel, where the queue stays under
     the depth; for #35).
+  - #28's first note (`dev/202612310221-running-jobs-time-limit.md`): R9
+    fixed. A job running at `sim_start` keeps only what is left of its
+    time limit, `Timelimit − (sim_start − Start)`, so its `endlimit` is
+    its real start plus its limit (SLURM's `job_end_time_reset`).
+    Post-processing restores the full limit. Against the 9a858c7
+    baselines: 35,463 / 35,214 of 39,583 starts move (no plug-in /
+    power plug-in; medians 13 min 50 s / 7 min 55 s); mean wait 5.142 →
+    5.101 h / 4.947 → 4.751 h. Backfill now plans the running jobs'
+    nodes free hours earlier, and the two 150-node jobs queued at start
+    start on the first day instead of the third (one of them without
+    the plug-in); the rest is knock-on, with signs that differ between
+    the two configs. R10 is #28's second PR.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

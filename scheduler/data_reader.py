@@ -784,7 +784,14 @@ class SlurmDataReader:
             # We want the initial running jobs to end at the same time they would have ended, so
             # we need to adjust the runtime (elapsed) of the job.
             elapsed_original = init_running_jobs['Elapsed'].copy()
-            init_running_jobs['Elapsed'] = init_running_jobs['Elapsed'] - (pd.to_datetime(sim_start) - init_running_jobs['Start'])
+            ran_before = pd.to_datetime(sim_start) - init_running_jobs['Start']
+            init_running_jobs['Elapsed'] = init_running_jobs['Elapsed'] - ran_before
+            # Their time limit runs from their real start too (R9, #28): SLURM
+            # sets a running job's end_time to start_time + time_limit
+            # (job_end_time_reset). A limit that ran out before sim_start is
+            # left negative: the job's end_time is in the past, as in SLURM,
+            # and backfill plans its nodes as an overdue job's.
+            init_running_jobs['Timelimit'] = init_running_jobs['Timelimit'] - ran_before
             # Change energy usage based on decreased runtime
             init_running_jobs['ConsumedEnergyRaw'] = init_running_jobs['ConsumedEnergyRaw'] * (init_running_jobs['Elapsed'] / elapsed_original)
 
