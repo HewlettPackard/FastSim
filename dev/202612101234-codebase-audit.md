@@ -536,6 +536,11 @@ matches `max_switch_nodes`, but is a separate literal). SLURM's size factor (pha
 - Fix: `nodes / total_nodes * W` (or the configured SLURM variant), with no
   literal 256.
 - Changes output: yes.
+- **Fixed in #32's PR** (`dev/202612311419-job-size-factor.md`): SLURM's
+  factor, with all three branches, over slurm.conf's whole-cluster totals.
+  A job's CPUs are its nodes × its partition's CPUs per node: SLURM's
+  test-only selection at submit sets `total_cpus` to whole-node CPUs for
+  jobs in exclusive partitions (`job_test.c:1963-1976`).
 
 #### P1 — Equal-priority jobs start in hash order, not job-ID order (`fidelity-divergence`, confirmed by data)
 
@@ -802,7 +807,7 @@ Unless stated otherwise, source paths are under `src/slurmctld/`.
 | P2 integer priority | **divergence, negligible** | `plugins/priority/multifactor/priority_multifactor.c:680-791` | The weighted sum is a `double`, capped at `0xffffffff` and returned as `uint32_t`, so jobs within 1 of each other tie and fall to submit time. The sim keeps the float. |
 | P2 `PriorityFlags=MAX_TRES` | **matches (no effect here)** | `slurm.conf.5` (`MAX_TRES`, `TRESBillingWeights`) | MAX_TRES only changes how billable TRES is computed from `TRESBillingWeights`. With no billing weights, a job is billed for its allocated CPUs. Of the simulated partitions, only `csc` sets billing weights (no `csc` jobs in the window). No other flag is set. |
 | P2 age factor | **matches** | `priority_multifactor.c:2090-2104` | Age is `(now − accrue_time) / PriorityMaxAge`, capped at 1. The sim uses `launch_time` (eligible time). Accrue limits (`MaxJobAccrue*`) aren't in the QOS dump, so they can't be checked. |
-| R5 job-size formula | **divergence** | `priority_multifactor.c:2112-2182` | With neither `PriorityFavorSmall` nor `SMALL_RELATIVE_TO_TIME` set (Kestrel sets neither), SLURM uses `(min_nodes / node_count + cpus / cluster_cpus) / 2`, where `node_count` and `cluster_cpus` cover the **whole cluster** (2,452 nodes and 257,936 CPUs in this slurm.conf, including the GPU and other nodes the sim leaves out). For whole-node jobs on 104-CPU nodes this is ≈ `nodes / 2452`. SLURM's contribution with weight 221,771,700: 1 node ≈ 89.9k, 16 nodes ≈ 1.44M, 256 nodes ≈ 23.0M. The sim's maximum is 95,839. The code has a FIXME saying it should use TRES billing. |
+| R5 job-size formula | **divergence** | `priority_multifactor.c:2112-2182` | With neither `PriorityFavorSmall` nor `SMALL_RELATIVE_TO_TIME` set (Kestrel sets neither), SLURM uses `(min_nodes / node_count + cpus / cluster_cpus) / 2`, where `node_count` and `cluster_cpus` cover the **whole cluster** (2,452 nodes and 257,936 CPUs in this slurm.conf, including the GPU and other nodes the sim leaves out). For whole-node jobs on 104-CPU nodes this is ≈ `nodes / 2452` (`cpus` is `total_cpus`, which SLURM's test-only node selection at submit sets to the whole nodes' CPUs for jobs in exclusive partitions; found in #32). SLURM's contribution with weight 221,771,700: 1 node ≈ 89.9k, 16 nodes ≈ 1.44M, 256 nodes ≈ 23.0M. The sim's maximum is 95,839. The code has a FIXME saying it should use TRES billing. |
 | F3 usage units | **matches (this site)** | `priority_multifactor.c:1184` (`calc_job_billable_tres`), `slurm.conf.5:7470` | SLURM charges billable TRES × time. Every simulated partition is `OverSubscribe=EXCLUSIVE`, every simulated node has 104 CPUs, and there are no billing weights (except `csc`), so billable TRES = 104 × nodes. LevelFS uses usage ratios, so the constant 104 cancels and node-seconds give the same factors. This becomes a divergence for shared partitions, mixed CPU counts or billing weights. QOS `UsageFactor` also scales usage in SLURM, but the QOS dump has no such column, so it can't be checked. |
 | R4 tie with infinite LevelFS | **divergence (bug confirmed)** | `plugins/priority/multifactor/fair_tree.c:192-205`, `:358` | LevelFS is `S / U`, infinity when U = 0 ("NOT A BUG"), and the tie test is exact `prev_level_fs == level_fs`, so zero-usage siblings tie. R4 stands as written. |
 | F4 ties across accounts | **divergence** | `fair_tree.c:327-395` (`_calc_tree_fs`) | `prev_level_fs` is local to one sibling list. A user ties only with the previous **sibling**, or, as the first child, only if its parent account was tied with the previous entry (`account_tied`). The sim compares with the last leaf visited anywhere, so two users in different, untied accounts with equal LevelFS tie in the sim and not in SLURM. |
@@ -874,7 +879,7 @@ Result: **all 7 are output artifacts of node swaps.** L1 is not the cause, and t
 | `aux_funcs.py:141` | `system == "kestrel"` node-name regex (HPE Cray xname) | generic SLURM hostlist parser; drop `system` key |
 | `partition.py:213` | rack = first 5 chars of node name; used as the switch unit for the same-rack wait in all three schedulers (MS1) | leaf switches from `topology.conf`, or a config mapping; only for jobs that request `--switches` |
 | `job_queue.py:491-495` | ARCHER2: every job in QOS `short` without a reservation is put in reservation `shortqos` (applies to any system with a QOS named `short`; none on Kestrel) | config (QOS → reservation map) or plug-in |
-| `priority_sorters.py:206` | job-size factor capped at a literal 256 nodes (R5) | remove; use `nodes / total_nodes` or the configured SLURM variant |
+| `priority_sorters.py:206` | job-size factor capped at a literal 256 nodes (R5) | remove; use `nodes / total_nodes` or the configured SLURM variant (removed in #32) |
 | `data_reader.py:744-754` | ARCHER2 accounting fix: user `00:00:00` reassigned to the other user of a two-user account | config flag or remove |
 | `data_reader.py:189` | any reservation with "repair" in its name is impromptu | config only (`impromptu_reservation_names`, or a pattern) |
 | `data_reader.py` (≈400–470, 983–1342), `controller.py:2121` | HPE/ARCHER2 sliding reservations and LUMI blade-down grouping; most modes crash today (C4) | plug-in or remove (decide after inventory; C4 favours remove) |
@@ -964,7 +969,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 | #29 | Jobs still pending at `sim_end` are dropped | R8 | not measured (likely large) | #26 (metrics) | decided: keep all jobs, stop at `sim_end`, window-truncated metrics |
 | #30 | Node-down shrink/terminate leaks QOS quota, power and energy | R3 | harness: quota and power drift (3a) | — | — |
 | #31 | Fair Tree ties | R4 (bug) with F4 (one PR, agreed 2026-12-31: R4 alone moves factors further from SLURM's), then F5 | R4+F4 (#72): 85% / 83% of starts move, median 3 min 45 s / 1 min 8 s; F5: 14,272 starts move (median 12 s) without the plug-in, power output identical | — | F4 is a divergence |
-| #32 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | not measured | — | decided: SLURM whole-cluster formula |
+| #32 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | measured (#32): 89% / 67% of starts move, median 14 min / 1 min 15 s; mean wait 5.181 → 5.131 / 4.639 → 4.631 h, median 0.551 → 0.875 h without the plug-in | — | decided: SLURM whole-cluster formula |
 | #33 | Equal-priority tie order | P1, P4, P2 (optional) | P1 inversions measured (3a.5) | — | — |
 | #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3; then B8 (performance, byte-identical; moved from #24) | B1 counts (3a.2); B3 not measured | — | B3 is a divergence |
 | #35 | When scheduling passes run | L2, L3, L1 | not measured | #15 (config) | — |
@@ -1342,6 +1347,17 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     3, median 12 s; mean wait 5.193 → 5.181 h); the power output is
     identical (ranks swap in 21 passes, but those users had one pending job
     between them, which didn't move). #31 closed; next in tier 2 is #32.
+  - #32's note (`dev/202612311419-job-size-factor.md`): R5 fixed with
+    SLURM's job size factor over every node and effective CPU in
+    slurm.conf (2,452 nodes, 257,936 CPUs), with `PriorityFavorSmall` and
+    `SMALL_RELATIVE_TO_TIME` modelled. A job's CPUs are whole nodes', as
+    SLURM's submit-time test sets them for exclusive partitions. 1 node
+    is now worth 89.9k points (about an hour of age), against 374 before.
+    Delta on the fa41bfe baselines: 35,335 / 26,460 starts move (median
+    14 min / 1 min 15 s); mean wait 5.181 → 5.131 / 4.639 → 4.631 h;
+    without the plug-in the median rises 0.551 → 0.875 h, and a third of
+    the main pass's starts move to backfill (cause not pinned). #32
+    closed; next in tier 2 is #34.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
