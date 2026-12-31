@@ -311,6 +311,16 @@ stay idle keep this spread for the whole run.
   `isinf` check.
 - Changes output: yes, likely substantially (priority order).
 
+Corrected in #31's PR (`dev/202612311119-fair-tree-ties.md`): the spread at sim start is real, but
+only users with pending jobs matter, and a user with usage already gets
+SLURM's rank under competition ranking. R4 changes the factor of users with
+no usage who have pending jobs: 1.4 users at a time on average (at most 12)
+on the 3c0a7b3 baselines, 0.6% / 0.2% of pending job-passes in the window
+(without / with the power plug-in), by a median of about 2.8×10⁷ points
+when it applies. The fix suggested above (R4 alone) would have moved the
+factors further from SLURM's, because of F4: it was fixed together with
+F4 by following `_calc_tree_fs`.
+
 ## Phase 3a: core engine review
 
 Evidence and output-change labels as in "Finding categories". Wait in the
@@ -555,7 +565,7 @@ index), keeping `uniq_id` last for determinism. Changes output: yes.
 | F1 | **Fairshare starts with zero usage for everyone** (`fairshare.py:730`, TODO). In the first days of a window every user ranks only by recent sim usage, and combined with R4 the factor at start is an arbitrary spread from 0 to 1. The trace has jobs that ran before `sim_start`, so initial usage could be seeded from them with decay, or the run could include a warm-up period that is excluded from metrics. | fidelity-divergence | read | yes |
 | F2 | **The tree counts 4,314 user associations; only 187 user-account pairs run jobs in this window.** The factor is `1 - rank / tot_num_assocs`. The `excess_usr_assocs` workaround for assocs dumped with deleted ones is commented out (`:694-703`, "should be handled in data_reader"), and the config sets `approx_excess_assocs: 0`. SLURM also counts inactive but existing associations, so a large count is not wrong in itself; deleted ones are. 3b: check whether the dump script uses `withdeleted` and whether `data_reader` filters. | fidelity-divergence | confirmed (counts) | yes, if deleted assocs are included |
 | F3 | Usage is node-seconds (`job.nodes * Δt`). SLURM charges TRES billing (`TRESBillingWeights`, `MAX_TRES`), which differs from node-seconds for GPU and big-memory nodes. The simulator models whole nodes only. No `shared` partition jobs appear in the baseline output (3b: where they are dropped, and how much load that removes). **Phase 4.1: matches for this site** (exclusive 104-CPU nodes, no billing weights, so billing = 104 × nodes and the constant cancels). | fidelity-divergence (other sites) | confirmed (source + slurm.conf) | no (this site) |
-| F4 | Tie detection compares each user's LevelFS with the **last leaf visited anywhere** in the traversal (`:544`), so a user can tie with a user in a different account. Siblings with equal LevelFS are ordered by name, descending (`:592`). Account ties aren't merged (documented NOTE). **Phase 4.1: confirmed** against `fair_tree.c` (ties only between consecutive siblings or under a tied parent; users before accounts at equal LevelFS). | fidelity-divergence | confirmed (source) | yes, small |
+| F4 | Tie detection compares each user's LevelFS with the **last leaf visited anywhere** in the traversal (`:544`), so a user can tie with a user in a different account. Siblings with equal LevelFS are ordered by name, descending (`:592`). Account ties aren't merged (documented NOTE). **Phase 4.1: confirmed** against `fair_tree.c` (ties only between consecutive siblings or under a tied parent; users before accounts at equal LevelFS). **Fixed in #31's PR** with R4 (`dev/202612311119-fair-tree-ties.md`); SLURM 24.05 doesn't merge tied accounts either (see 4.1). | fidelity-divergence | confirmed (source) | yes, small |
 | F5 | The periodic usage update for running jobs doesn't cap at `endlimit`, but the update at job finish does (`:441` vs `:478`). 1,081 baseline jobs run past their `endlimit` (trace overruns, ≤ 46 s), so the overrun is counted only if a periodic calc falls inside it. | inconsistency | confirmed (count) | negligible |
 | F6 | Hygiene: `excess_usr_assocs` is accepted but unused; `decay_constant_this_traversal` is unused; `update_shares` is never called and, if used, wouldn't set `new_child_usage`, which leaves LevelFS stale. The decay `(1 - ln2/T)^Δt` and usage `nodes·Δt·decay^Δt` match `priority_multifactor.c`, with no double counting at job finish (checked). | hygiene | read | no |
 | F7 | `_load_tree_slurm` filters the whole assoc DataFrame per account with `iterrows` (accounts × rows; part of init cost). | performance | read (profile) | no |
@@ -796,7 +806,7 @@ Unless stated otherwise, source paths are under `src/slurmctld/`.
 | F3 usage units | **matches (this site)** | `priority_multifactor.c:1184` (`calc_job_billable_tres`), `slurm.conf.5:7470` | SLURM charges billable TRES × time. Every simulated partition is `OverSubscribe=EXCLUSIVE`, every simulated node has 104 CPUs, and there are no billing weights (except `csc`), so billable TRES = 104 × nodes. LevelFS uses usage ratios, so the constant 104 cancels and node-seconds give the same factors. This becomes a divergence for shared partitions, mixed CPU counts or billing weights. QOS `UsageFactor` also scales usage in SLURM, but the QOS dump has no such column, so it can't be checked. |
 | R4 tie with infinite LevelFS | **divergence (bug confirmed)** | `plugins/priority/multifactor/fair_tree.c:192-205`, `:358` | LevelFS is `S / U`, infinity when U = 0 ("NOT A BUG"), and the tie test is exact `prev_level_fs == level_fs`, so zero-usage siblings tie. R4 stands as written. |
 | F4 ties across accounts | **divergence** | `fair_tree.c:327-395` (`_calc_tree_fs`) | `prev_level_fs` is local to one sibling list. A user ties only with the previous **sibling**, or, as the first child, only if its parent account was tied with the previous entry (`account_tied`). The sim compares with the last leaf visited anywhere, so two users in different, untied accounts with equal LevelFS tie in the sim and not in SLURM. |
-| F4 sibling sort | **divergence, small** | `fair_tree.c:136-160` (`_cmp_level_fs`) | Order is LevelFS descending, then **users before accounts** at equal LevelFS (needed for the tie rule above). Tied accounts are merged (`_merge_accounts`) and their children ranked together. The sim orders ties by name, descending, and doesn't merge tied accounts (documented NOTE). Ranking otherwise matches: `fs_factor = rank / user_assoc_count` with competition ranking (tied users share a rank, and the next untied user skips ahead), which is equivalent to the sim's `1 − rank / tot_num_assocs`. |
+| F4 sibling sort | **divergence, small** | `fair_tree.c:136-160` (`_cmp_level_fs`) | Order is LevelFS descending, then **users before accounts** at equal LevelFS (needed for the tie rule above). Tied accounts are merged (`_merge_accounts`) and their children ranked together. The sim orders ties by name, descending, and doesn't merge tied accounts (documented NOTE). **Corrected in #31's PR:** `_merge_accounts` never merges in 24.05. `_count_tied_accounts` (`:251-268`) stops at `if (!next_assoc->user) break;`, and since users sort before accounts the next tied sibling is always an account, so the count is always 0 (same line on upstream master). Not merging matches. Ranking otherwise matches: `fs_factor = rank / user_assoc_count` with competition ranking (tied users share a rank, and the next untied user skips ahead), which is equivalent to the sim's `1 − rank / tot_num_assocs`. |
 | C3 `PriorityWeightPower` | **out of scope** | no match in the 24.05 source | Not a SLURM parameter. Relevant to the C3 decision on where the power weight should come from: a YAML key is the natural home, since stock SLURM rejects unknown slurm.conf keys. |
 
 ### 4.2 Main scheduler
@@ -953,7 +963,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 | #28 | Initial state at sim start | R9, R10 | not measured | — | — |
 | #29 | Jobs still pending at `sim_end` are dropped | R8 | not measured (likely large) | #26 (metrics) | decided: keep all jobs, stop at `sim_end`, window-truncated metrics |
 | #30 | Node-down shrink/terminate leaks QOS quota, power and energy | R3 | harness: quota and power drift (3a) | — | — |
-| #31 | Fair Tree ties | R4 (bug), F4, F5 | not measured (R4 likely large) | — | F4 is a divergence |
+| #31 | Fair Tree ties | R4 (bug) with F4 (one PR, agreed 2026-12-31: R4 alone moves factors further from SLURM's), then F5 | R4+F4 measured in #31's PR | — | F4 is a divergence |
 | #32 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | not measured | — | decided: SLURM whole-cluster formula |
 | #33 | Equal-priority tie order | P1, P4, P2 (optional) | P1 inversions measured (3a.5) | — | — |
 | #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3; then B8 (performance, byte-identical; moved from #24) | B1 counts (3a.2); B3 not measured | — | B3 is a divergence |
@@ -981,7 +991,7 @@ first. Divergences come after, once their decisions are made.
    - #27 (R7)
    - #28 (R9, then R10)
    - #30 (R3)
-   - #31 (R4)
+   - #31 (R4 with F4, then F5 straight after, agreed 2026-12-31)
    - #32 (R5)
    - #34 (B1, B5, B6)
    - #29 (R8)
@@ -991,7 +1001,7 @@ first. Divergences come after, once their decisions are made.
    - #41 (R2)
 2. Divergences:
    - #33
-   - #31 (F4, F5)
+   - #31 (F4, F5): moved up with R4
    - #34 (B3)
    - #35
    - #37 (wait clock)
@@ -1311,6 +1321,18 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     the sim loses at most 5 node-minutes per shrink; for #44). New: L8 (a
     job held for good keeps `run_sim` looping forever, since a queued job
     keeps the run going; for #29).
+  - #31's note (`dev/202612311119-fair-tree-ties.md`): R4 and F4 fixed
+    together. `_tree_traversal` follows SLURM's `_calc_tree_fs`: exact
+    ties with the previous sibling only, `account_tied` carried into a
+    tied account's first child, users before accounts, no account merge
+    (`_count_tied_accounts` always returns 0 in 24.05, so the audit's "SLURM
+    merges tied accounts" is corrected). R4 alone would have moved the
+    factors further from SLURM's: it fixes no-usage ties but ties them
+    across untied accounts (F4). Delta on the 3c0a7b3 baselines: 85% / 83%
+    of starts move, median 3 min 45 s / 1 min 8 s; mean wait
+    5.202 → 5.193 / 4.646 → 4.639 h. Found: F5's cap is on the other side
+    in SLURM (the job-end update charges to the real end; the sim's
+    finish-time cap at `endlimit` is what differs). F5 next, in its own PR.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
