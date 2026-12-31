@@ -115,7 +115,6 @@ def test_open_node_event_lasts_until_the_dump(tmp_path):
     assert list(df.NodeName) == ["n2", "n3"]
     assert list(df.TimeEnd) == [max_sim_t, pd.Timestamp("2024-01-02T02:00:00")]
     assert list(df.State) == ["DRAIN", "DOWN"]
-    assert list(df.Duration) == [timedelta(days=3), timedelta(hours=1)]
 
 
 def test_open_node_event_lasts_until_the_dump_time(tmp_path):

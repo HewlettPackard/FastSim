@@ -67,7 +67,7 @@ class Partitions:
         Input:
         nid_data[nid] = { nid is the node name
                "weight" : nid_weight[nid], node weight (used by the scheduler when selecting nodes for jobs)
-               "down_schedule" : down_schedule, a list of events when the node is down, with start time, duration, state, and reason
+               "down_schedule" : down_schedule, a list of events when the node is down, with start time, end time, state, and reason
                "resv_schedule" : resv_schedule, a list of reservations for this node
                "partitions" : nid_partitions[nid], the list of partitions the node is available to
            }

@@ -163,7 +163,7 @@ class SlurmDataReader:
         if not self.node_events_dump:
             print_and_log(logger, "No node events dump provided; simulating without node down/drain events.")
             return pd.DataFrame(
-                columns=["NodeName", "TimeStart", "TimeEnd", "State", "Reason", "Duration", "Id"]
+                columns=["NodeName", "TimeStart", "TimeEnd", "State", "Reason", "Id"]
             )
 
         # Read the sacctmgr_events.csv file
@@ -189,7 +189,6 @@ class SlurmDataReader:
         # Filter events by TimeEnd, otherwise the simulator will erroneously place nodes in Down state for past events.
         df_events = df_events.loc[df_events.TimeEnd >= pd.Timestamp(sim_start)]
 
-        df_events["Duration"] = df_events.apply(lambda row: (row.TimeEnd - row.TimeStart), axis=1)
         df_events.State = df_events.State.apply(lambda state: "DRAIN" if "DRAIN" in state else "DOWN")
         df_events["Id"] = df_events.NodeName
 
@@ -472,7 +471,7 @@ class SlurmDataReader:
         # where a node is either in the DOWN or DRAIN state
         events_by_node = defaultdict(list)
         for nid, *event in zip(
-            df_events.Id, df_events.TimeStart, df_events.Duration, df_events.State, df_events.Reason
+            df_events.Id, df_events.TimeStart, df_events.TimeEnd, df_events.State, df_events.Reason
         ):
             events_by_node[nid].append(event)
         resv_by_node = defaultdict(list)
@@ -483,7 +482,10 @@ class SlurmDataReader:
 
         for nid in nid_partitions:
             # down_schedule is a list of node events for this node:
-            # [TimeStart, Duration, State, Reason]
+            # [TimeStart, TimeEnd, State, Reason]. The node is back at the
+            # event's real TimeEnd, as in SLURM, where the end is when the
+            # node was resumed (R10, #28); an event that began before
+            # sim_start still fires at the first step.
             down_schedule = list(events_by_node.get(nid, ()))
 
             # Merge any adjacent down events
@@ -531,16 +533,16 @@ class SlurmDataReader:
             return down_schedule
         
         merged = []
-        current_start, current_duration, current_state, current_reason = down_schedule[0]
+        current_start, current_end, current_state, current_reason = down_schedule[0]
 
-        for start, duration, state, reason in down_schedule[1:]:
-            if start == current_start + current_duration and state == current_state:
-                current_duration += duration
+        for start, end, state, reason in down_schedule[1:]:
+            if start == current_end and state == current_state:
+                current_end = end
             else:
-                merged.append([current_start, current_duration, current_state, current_reason])
-                current_start, current_duration, current_state, current_reason = start, duration, state, reason
+                merged.append([current_start, current_end, current_state, current_reason])
+                current_start, current_end, current_state, current_reason = start, end, state, reason
 
-        merged.append([current_start, current_duration, current_state, current_reason])
+        merged.append([current_start, current_end, current_state, current_reason])
 
         return merged
         
