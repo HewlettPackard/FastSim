@@ -915,10 +915,15 @@ class Controller:
         # Remove this job's power usage from the total cluster power usage
         self.power_usage -= job.true_node_power * job.nodes / 1e+6
 
-        # Add this job's energy usage to the total energy used by the cluster
-        self.total_energy += (
-            job.true_node_power * job.nodes * job.runtime.total_seconds() / 1e+9
-        )
+        # Add this job's energy usage to the total energy used by the cluster:
+        # its node count over each stretch of node_timeline, up to its end. A
+        # shrunk job ran more nodes before its shrinks, and a job ended by a
+        # node-down event ran only until then (R3, #30).
+        stretches = job.node_timeline + [(job.end, 0)]
+        self.total_energy += job.true_node_power * sum(
+            nodes * (until - since).total_seconds()
+            for (since, nodes), (until, _) in zip(stretches, stretches[1:])
+        ) / 1e+9
 
         # End the job (set nodes free, update qos quotas, set job state to COMPLETED
         job.end_job()
@@ -1854,8 +1859,17 @@ class Controller:
                         # print(f"Node {node.nid} down @{self.time}; shrinking job {job.jid} to {len(job.assigned_nodes) - 1} nodes")
                         # print(f" -- Spawned single-node job {new_job.jid} (runtime {remaining_time})")
                         job.assigned_nodes.remove(node)
-                        job.nodes -= 1
                         node.running_job = None
+                        # Resize the job as SLURM does (job_pre_resize_acctg
+                        # and job_post_resize_acctg, job_mgr.c): the old
+                        # allocation leaves the QOS limits and the smaller
+                        # one is charged; job and submit counts net to zero.
+                        # The lost node's power goes with it (R3, #30).
+                        job.partition_qos.job_ended(job)
+                        job.nodes -= 1
+                        job.partition_qos.job_submitted(job)
+                        job.partition_qos.job_started(job)
+                        self.power_usage -= job.true_node_power / 1e+6
 
                         # Record shrink in job node timeline
                         job.node_timeline.append((self.time, job.nodes))
