@@ -1,11 +1,12 @@
 """
-Dependencies are re-tested only when a job they wait on changes state (#62).
+When jobs waiting on a dependency are released (#62).
 
 Each scenario pins when a dependent job starts, relative to the event in
-the run that releases it. The tests were written against the old code,
-which re-tested every waiting job every step, and pass unchanged on it:
-the incremental re-test must release the same jobs at the same times and
-in the same order.
+the run that releases it: each dependency type, AND and OR lists, cancels
+and rejects, singletons, and the order of releases within a step. The
+queue re-tests every waiting job every step, as SLURM re-tests every
+pending job on each scheduling pass; any change to how it does so must
+keep these passing (see dev/202612302339-dependency-recheck-measured.md).
 """
 import pandas as pd
 
