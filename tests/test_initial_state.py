@@ -66,8 +66,9 @@ def test_a_node_down_since_before_sim_start_is_back_at_its_events_end(tmp_path):
     # R10 (#28): n2 was drained two days before sim start until 01:00 on the
     # first day. The event fires at the first step, so the running job can't
     # be placed on n2, and n2 is back at 01:00, its event's TimeEnd, when
-    # "wide" (2 nodes) starts. Counting the event's whole length from the
-    # first step kept n2 down until about 01:00 the next day.
+    # "wide" (2 nodes) starts at the next scheduling pass. Counting the
+    # event's whole length (49 h) from the first step kept n2 down until
+    # about 01:00 two days later.
     wide = row("wide", "00:05:00", "01:00:00", "01:30:00", 2, "01:00:00")
     results = run_sim(tmp_path, TWO_NODES, [RUNNING, wide],
                       dumps=drained("2023-12-31T00:00:00", "2024-01-02T01:00:00"))
