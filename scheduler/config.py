@@ -75,6 +75,9 @@ defaults = {
     "PriorityWeightJobSize" : 0, # An integer value that sets the degree to which the job size component contributes to the job's priority.
     "PriorityWeightPartition" : 0, # Partition factor used by priority/multifactor plugin in calculating job priority.
     "PriorityWeightQOS" : 0, # An integer value that sets the degree to which the Quality Of Service component contributes to the job's priority.
+    "PriorityFavorSmall" : False, # If set (YES), the job size factor favours small jobs instead of large ones. SLURM default: NO.
+    "PriorityFlags" : "", # Comma-separated SLURM priority flags. Only SMALL_RELATIVE_TO_TIME (job size factor
+                          # divided by the time limit) is modelled; the others are not read (P2, #33).
 
     "JobRequeue" : 1, # This option controls the default ability for batch jobs to be requeued. Jobs may be requeued explicitly by a system 
                       # administrator, after node failure, or upon preemption by a higher priority job. If JobRequeue is set to a value of 1, 
@@ -155,6 +158,20 @@ vals_s = ["sched_interval", "bf_resolution", "bf_interval", "bf_max_time", "Kill
 vals_min = ["bd_threshold", "PriorityCalcPeriod", "bf_window", "OverTimeLimit"]
 vals_days = ["PriorityMaxAge", "PriorityDecayHalfLife"]
 vals_bool = ["JobRequeue"]
+vals_yes_no = ["PriorityFavorSmall"]
+# SLURM's boolean words (s_p_get_boolean in src/common/parse_config.c)
+_slurm_true, _slurm_false = {"yes", "up", "true", "1"}, {"no", "down", "false", "0"}
+
+
+def _yes_no(option, value):
+    """A YAML bool or a SLURM boolean word (YES/NO, ...) as a bool."""
+    if isinstance(value, bool):
+        return value
+    if str(value).lower() in _slurm_true:
+        return True
+    if str(value).lower() in _slurm_false:
+        return False
+    raise ValueError(f"{option}={value} is not a boolean (YES or NO)")
 
 # TODO Include node/partition information dump once setup to read this
 # Only the job trace and slurm.conf are required inputs; all other dumps are
@@ -257,6 +274,8 @@ def get_config(config_file):
         config_dict[option] = timedelta(days=config_dict[option])
     for option in vals_bool:
         config_dict[option] = bool(config_dict[option])
+    for option in vals_yes_no:
+        config_dict[option] = _yes_no(option, config_dict[option])
 
     # Create a namedtuple from the config dictionary
     config_namedtuple = namedtuple("config", config_dict)
