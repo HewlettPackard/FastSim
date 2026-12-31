@@ -31,6 +31,18 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def node_rack(nid):
+    """
+    Return the rack of the node named nid: its first 5 characters, e.g. r0012
+    from node ID r0012n05.
+
+    TODO: This is specific to that naming convention, and needs to be
+    generalized via configuration (#37). scripts/delta_report.py counts
+    multi-rack placements with it, so both follow the same rule.
+    """
+    return nid[:5]
+
+
 class Partitions:
     """
     Keep track of all partitions.
@@ -228,11 +240,9 @@ class Node:
         This is the node ID
         """
 
-        self.rack = nid[:5]
+        self.rack = node_rack(nid)
         """
-        The node rack is declared in the first 5 characters, e.g. r0012 from node ID r0012n05.
-
-        TODO: This is specific to that naming convention, and needs to be generalized via configuration.
+        The node's rack (see node_rack)
         """
 
         self._stable_hash = int.from_bytes(

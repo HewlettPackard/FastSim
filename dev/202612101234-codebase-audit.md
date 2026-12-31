@@ -1240,6 +1240,21 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     left queued or running after it, ends the run first; for #52 or #29)
     and ND5 (the rest of a shrunk singleton waits for its parent, since
     `resub_*` jobs share its dependency; for #44).
+  - #27's note (`dev/202612310145-default-queue-depth-and-delta-report.md`):
+    the first tier-2 fix. R7 fixed: the first SchedulerParameters entry is
+    read whole, so Kestrel's `default_queue_depth=10750` applies to
+    event-triggered passes. The results equal master run with the depth
+    set in the YAML. Against the 6b77a21 baselines: without the plug-in,
+    7,960 of 39,593 starts move (median 8 s), mean wait 5.140 → 5.142 h,
+    `resub_*` 38 → 52, the audit's 3b numbers exactly; with the power
+    plug-in, 26,464 of 39,598 move (median 1 min 24 s), mean wait 4.935 →
+    4.947 h. The standard delta report is `scripts/delta_report.py`; it
+    adds the window metrics of #26 to the Phase 5 list. The rack rule is
+    now `partition.node_rack`, which the report shares. New: L7 (an
+    event-triggered pass tests `default_queue_depth + 1` jobs in SLURM,
+    exactly the depth in the sim, and SLURM doesn't count jobs skipped by
+    its earlier checks; no effect on Kestrel, where the queue stays under
+    the depth; for #35).
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
