@@ -1225,6 +1225,19 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     both baselines. The post-processed series matches the old logged total
     except #30's shrink leak (7.36 / 23.32 kW at the end), so R3 drifts the
     old predicted column as it does `power_usage`.
+  - #62's note (`dev/202612302339-dependency-recheck-on-change.md`): the
+    queue keeps, for each job waiting on a dependency, what can release it
+    (the jobs it waits on, and for a singleton its user and name), and
+    re-tests only those jobs when one of them starts, ends, is cancelled or
+    is rejected, in the order they started waiting. 13.9M `can_release`
+    calls become 1,200 on the no-plug-in baseline; both baselines
+    byte-identical (results and run logs), checked against the old full
+    scan at every step and on 300 random workloads. SLURM itself re-tests
+    every pending job on each scheduling pass, so this is a speed-up
+    only. New: L6 (a reject or a cancel that would release a waiting job,
+    when nothing is left queued or running after it, ends the run first;
+    for #52 or #29) and ND5 (the rest of a shrunk singleton waits for its
+    parent, since `resub_*` jobs share its dependency; for #44).
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

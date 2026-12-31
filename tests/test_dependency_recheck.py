@@ -18,16 +18,21 @@ THREE_NODES = "NodeName=n[1-3]\nPartitionName=p Nodes=ALL\n"
 
 
 def row(jid, submit, end, *, start=None, nodes=1, name="x", user="u", qos="normal",
-        dependency=None, cancelled=False):
+        dependency=None, cancelled=False, reservation=None):
     """
     A trace row on 2024-01-02; times are HH:MM. The runtime is end - start
     (start defaults to submit). A cancelled row is a job cancelled while
     pending: it waits from submit to end, then is cancelled (no nodes
-    allocated, Start = End).
+    allocated, Start = End). A cancelled job that gets nodes before its
+    cancel time is cancelled then ("cancel early", in both schedulers).
     """
     day = "2024-01-02T"
     start = submit if start is None else start
-    line = "sbatch job.sh" if dependency is None else f"sbatch --dependency={dependency} job.sh"
+    options = "".join([
+        f" --dependency={dependency}" if dependency else "",
+        f" --reservation={reservation}" if reservation else "",
+    ])
+    line = f"sbatch{options} job.sh"
     if cancelled:
         return (f"{jid}|{day}{submit}:00|{day}{end}:00|{day}{end}:00|CANCELLED|p|{user}|a"
                 f"|{nodes}|0|04:00:00|{qos}|{name}|{line}")
@@ -109,6 +114,57 @@ def test_a_cancelled_job_releases_jobs_that_wait_on_it(tmp_path):
     ])
     assert set(r.index) == {"9", "2"}
     assert soon_after(r.start["2"], at("01:00"))
+
+
+def test_a_job_the_main_scheduler_cancels_early_releases_jobs_that_wait_on_it(tmp_path):
+    # Job 2 waits on job 1, submitted later. Job 1 is cancelled at 03:00 in
+    # the trace, but the main scheduler finds it nodes at once and cancels
+    # it then.
+    r = run(tmp_path, [
+        row("2", "00:01", "01:00", dependency="afterany:1"),
+        row("1", "00:10", "03:00", name="a", cancelled=True),
+        row("3", "03:00", "03:30", name="b"),  # keeps the run going (L6)
+    ])
+    assert set(r.index) == {"2", "3"}
+    assert soon_after(r.start["2"], at("00:10"))
+
+
+def test_a_job_a_reservation_scheduler_cancels_early_releases_jobs_that_wait_on_it(tmp_path):
+    # As above, in reservation r (n1-n2, all day).
+    r = run(tmp_path, [
+        row("2", "00:01", "01:00", dependency="afterany:1"),
+        row("1", "00:10", "03:00", name="a", cancelled=True, reservation="r"),
+        row("3", "03:00", "03:30", name="b"),  # keeps the run going (L6)
+    ], dumps={"resv_dump_current": (
+        "RESV_NAME|START_TIME|END_TIME|NODELIST\n"
+        "r|2024-01-02T00:00:00|2024-01-03T00:00:00|n[1-2]\n"
+    )})
+    assert set(r.index) == {"2", "3"}
+    assert soon_after(r.start["2"], at("00:10"))
+
+
+def test_a_job_cancelled_while_waiting_on_a_dependency_is_never_released(tmp_path):
+    # Job 2 waits on job 1 and is cancelled at 01:00, before job 1 ends.
+    r = run(tmp_path, [
+        row("1", "00:01", "02:00", name="a"),
+        row("2", "00:02", "01:00", dependency="afterany:1", cancelled=True),
+        row("3", "00:03", "01:00", name="b", dependency="afterany:1"),
+    ])
+    assert set(r.index) == {"1", "3"}
+    assert soon_after(r.start["3"], r.end["1"])
+
+
+def test_a_job_cancelled_in_the_step_the_job_it_waits_on_is_cancelled_is_never_released(
+        tmp_path):
+    # Job 1 (4 nodes, pending behind job 9) and job 2, which waits on it,
+    # are both cancelled at 01:00. Job 1 goes first, which marks job 2 for
+    # re-test; job 2 is then cancelled before the next check.
+    r = run(tmp_path, [
+        row("9", "00:01", "03:00", name="y"),
+        row("1", "00:02", "01:00", name="a", nodes=4, cancelled=True),
+        row("2", "00:03", "01:00", dependency="afterany:1", cancelled=True),
+    ])
+    assert set(r.index) == {"9"}
 
 
 def test_a_job_rejected_after_its_dependents_were_submitted_releases_them(tmp_path):
