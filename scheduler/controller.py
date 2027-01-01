@@ -621,7 +621,8 @@ class Controller:
         # the simulator took to run.
         sim_start = time.time()
 
-        # NOTE Assuming: defer,bf_continue are always set. I think this is true for large systems
+        # NOTE Assuming: defer is always set. I think this is true for large systems.
+        # bf_continue is read from SchedulerParameters (#34, B3).
         
         # self.sched_start is the earliest start time of a job in the job trace 
         # previous_small_sched is used to make sure the simulator doesn't violate
@@ -1589,15 +1590,21 @@ class Controller:
                 # from now, whichever is later, then we skip it.
                 if (interval[1] >= usage_block_end and
                         interval[1] >= max(interval[0], self.bf_secs_past) + reqtime):
-                    # Get the valid nodes for this interval (nodes that are available to this job's partition)
+                    # Get the valid nodes for this interval (nodes that are available to this job's partition).
+                    # A node that went down during the cycle is still in the
+                    # cycle-start map; SLURM leaves it out of every later test
+                    # (`bit_and(avail_bitmap, up_node_bitmap)`, backfill.c; #34, B3).
                     if max_rack_wait:
                         valid_nodes = set()
                         for node in nodes:
-                            if job.partition.name in node.partition_names:
+                            if job.partition.name in node.partition_names and not node.down:
                                 valid_nodes.add(node)
                                 valid_nodes_by_rack[node.rack].add(node)
                     else:
-                        valid_nodes = { node for node in nodes if job.partition.name in node.partition_names }
+                        valid_nodes = {
+                            node for node in nodes
+                            if job.partition.name in node.partition_names and not node.down
+                        }
                         
                     if valid_nodes:
                         selected_intervals[interval] = valid_nodes
@@ -2052,8 +2059,13 @@ class Controller:
                 self._end_job(job)
 
 
-        # If nodes change between bf yield intervals, the bf loop breaks (even with bf_continue)
-        if node_update and self.bf_loop_active:
+        # A node change during a backfill cycle ends the cycle only without
+        # bf_continue (backfill.c `_yield_locks`; #34, B3). With it, the cycle
+        # goes on: a node that went down is left out of later tests
+        # (_get_backfill_jobs), and one that came up joins at the next cycle,
+        # since the map is the cycle-start snapshot. Without bf_continue SLURM
+        # also ends the cycle on any job change; that is not modelled.
+        if node_update and self.bf_loop_active and not self.config.bf_continue:
             self.bf_queue = []
 
         # If there have been nodes added to the list of down nodes, sort the down nodes list.
@@ -2106,8 +2118,11 @@ class Controller:
             update_interval_start=True,
         )
 
-        # If reservations change between bf yield intervals,
-        # the bf loop breaks (even with bf_continue)
+        # A reservation change during a backfill cycle ends it, even with
+        # bf_continue (backfill.c `_yield_locks`, last_resv_update). In SLURM a
+        # reservation *starting* is only a node state change, so with
+        # bf_continue it would not end the cycle; that case waits for the
+        # reservation baseline (#34, B3; #40, #41).
         if self.resv_update and self.bf_loop_active:
             self.bf_queue = []
 
