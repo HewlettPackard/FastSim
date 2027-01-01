@@ -150,6 +150,10 @@ class Partitions:
         """
 
         
+        # Nodes whose free interval changed since backfill last read them.
+        # Backfill keeps its map in step with them (#34, B10).
+        self.changed_nodes = set()
+
         self.free_blocks = defaultdict(lambda: defaultdict(set))
         for node in self.nodes:
             self.free_blocks[node.reservation][
@@ -178,6 +182,7 @@ class Partitions:
         self.free_blocks[node.reservation][interval].remove(node) # Remove this node from this reservation during the specified interval
         if not self.free_blocks[node.reservation][interval]: 
             self.free_blocks[node.reservation].pop(interval) # Remove this interval from this reservation if there are no more nodes
+        self.changed_nodes.add(node)
 
     def add_free_block(self, node):
         """
@@ -186,6 +191,7 @@ class Partitions:
         """
         interval = (node.interval_times[0], node.interval_times[-1])
         self.free_blocks[node.reservation][interval].add(node)
+        self.changed_nodes.add(node)
 
     def get_partition_by_name(self, name):
         """

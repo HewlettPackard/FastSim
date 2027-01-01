@@ -1275,6 +1275,12 @@ class Controller:
         # node in each reservation.
         self.bf_nodes_free_now_max_reqtimes = {}
 
+        # When each node in the map frees up from its running job (0 if
+        # idle), relative to the cycle start, so the map can follow current
+        # usage during the cycle (_bf_sync; #34, B10)
+        self.bf_node_free = {}
+        self.partitions.changed_nodes.clear()
+
         # Look through all free blocks (reservation, ((interval_0, node_set_0), ... (interval_n, node_set_n)))
         for resv, free_block in self.partitions.free_blocks.items():
             self.bf_free_blocks[resv] = defaultdict(set)
@@ -1315,6 +1321,7 @@ class Controller:
 
                         # Add this node to this Backfill interval
                         bf_free_blocks[(interval_i, interval_f)].add(node)
+                        self.bf_node_free[node] = interval_i
 
                         # If the beginning of the interval is before the maximum relevant start time,
                         # then we will include this node in our backfilling search.
@@ -1329,6 +1336,10 @@ class Controller:
                 else: # (the beginning of the interval is later than the current time)
                     # Make the beginning of the Backfill interval relative to the current time
                     interval_i = (interval[0] - self.time).total_seconds()
+                    # Recorded even past the window: if the job ends early,
+                    # the node joins the map (_bf_sync)
+                    for node in nodes:
+                        self.bf_node_free[node] = interval_i
                     # Skip this interval if it begins after the end of the Backfill window
                     if interval_i >= self.bf_window:
                         continue
@@ -1434,6 +1445,11 @@ class Controller:
         # the cycle start plus whole yield_interval + yield_sleep periods, so
         # adding only the yield_interval per hold fell behind (#34, B1).
         self.bf_secs_past = (self.time - self.bf_cycle_start).total_seconds()
+
+        # The map is the cycle-start snapshot; SLURM's will-run test sees
+        # current usage at every test, so the map takes in what changed
+        # since the last hold (#34, B10)
+        self._bf_sync()
 
         # Get the jobs to be backfilled
         backfill_now, loop_finished = self._get_backfill_jobs(n_try)
@@ -1821,6 +1837,120 @@ class Controller:
 
         return backfill_now, not self.bf_queue
 
+    def _bf_job_free_time(self, job):
+        """
+        When backfill predicts a running job's nodes free up, relative to
+        the cycle start: its time limit, or once that has passed, the limit
+        plus OverTimeLimit and KillWait, and at least just after now, as
+        `_prep_bf_map` sets it and SLURM guesses it (`_guess_job_end`).
+        """
+        free = (job.endlimit - self.bf_cycle_start).total_seconds()
+        if job.endlimit <= self.time:
+            free += self.bf_end_padding
+        return max(free, self.bf_secs_past + 1)
+
+    def _bf_sync(self):
+        """
+        Bring the backfill map up to date with current node usage (#34, B10).
+
+        SLURM keeps running jobs out of the backfill map (node_space holds
+        only what backfill reserved in the cycle), and its will-run test
+        reads current usage at every test (cons_tres `_will_run_test`). The
+        sim's map holds both: each node joins it when its running job is
+        predicted to end (bf_node_free). So for each node whose free interval
+        changed since the last lock hold (Partitions.changed_nodes):
+        - if it now frees up earlier (its job ended, perhaps followed by a
+          shorter one), it is free from then until its old free time, joined
+          to its block starting there if a plan hasn't taken that start;
+        - if later (a job started on it), its blocks lose the time before
+          that job's predicted end.
+        Within a hold only backfill's own starts change usage, and the carve
+        covers them, so each test sees current usage, as in SLURM.
+
+        Left alone: down nodes, which every test leaves out (B3); nodes that
+        weren't in the cycle's map (down or in another reservation when it
+        started), as SLURM copies node_space when the cycle starts; and
+        nodes now in another reservation, whose change ends the cycle.
+        """
+        changed = self.partitions.changed_nodes
+        if not changed:
+            return
+        now = self.bf_secs_past
+
+        # {reservation: {node: (old free time, new free time)}}
+        moves = defaultdict(dict)
+        for node in changed:
+            old = self.bf_node_free.get(node)
+            if old is None or node.down or node.reservation not in self.bf_free_blocks:
+                continue
+            if node.running_job is None:
+                new = min(old, now)
+            else:
+                new = self._bf_job_free_time(node.running_job)
+            if new != old:
+                moves[node.reservation][node] = (old, new)
+        changed.clear()
+
+        for resv, resv_moves in moves.items():
+            free_blocks = self.bf_free_blocks[resv]
+            max_reqtimes = self.bf_nodes_free_now_max_reqtimes[resv]
+
+            # The blocks each moving node is in
+            moving = set(resv_moves)
+            blocks_of = defaultdict(list)
+            for interval, nodes in free_blocks.items():
+                if not nodes.isdisjoint(moving):
+                    for node in nodes & moving:
+                        blocks_of[node].append(interval)
+
+            freed = False
+            for node, (old, new) in resv_moves.items():
+                self.bf_node_free[node] = new
+                if new < old:
+                    # Free until its old free time, or the end of its free
+                    # interval if that is earlier (the window, or the node's
+                    # next reservation), extended by the block starting there
+                    end = min(old, self.bf_window)
+                    if node.interval_times[-1] != datetime.datetime.max:
+                        end = min(end, (node.interval_times[-1] -
+                                        self.bf_cycle_start).total_seconds())
+                    for interval in blocks_of[node]:
+                        if interval[0] == old:
+                            free_blocks[interval].discard(node)
+                            if not free_blocks[interval]:
+                                free_blocks.pop(interval)
+                            end = interval[1]
+                            break
+                    if end <= new:
+                        continue
+                    free_blocks[(new, end)].add(node)
+                    # A longer free stretch can fit jobs the cycle had
+                    # given up on (bf_done)
+                    if new <= self.bf_max_relevant_start:
+                        prev = max_reqtimes.get(node)
+                        if prev is None or end - new > prev:
+                            max_reqtimes[node] = end - new
+                            freed = True
+                else:
+                    for interval in blocks_of[node]:
+                        if interval[0] < new:
+                            free_blocks[interval].discard(node)
+                            if not free_blocks[interval]:
+                                free_blocks.pop(interval)
+                            if interval[1] > new:
+                                free_blocks[(new, interval[1])].add(node)
+
+            # bf_nodes_free_now_max_reqtimes and bf_max_reqtime stay an upper
+            # bound when nodes are taken, as after B6's move
+            if freed:
+                self.bf_max_reqtime[resv] = max(max_reqtimes.values())
+                if resv in self.bf_done:
+                    reqtimes = self.bf_job_ordered_reqtimes[resv]
+                    self.bf_done[resv] = (
+                        next(iter(reqtimes.values())) > self.bf_max_reqtime[resv]
+                        if reqtimes else True
+                    )
+
     def _bf_move_busy_nodes(self, free_blocks, selected_intervals, started_nodes):
         """
         Move the busy nodes of a job's start-now blocks to when they really
@@ -1844,15 +1974,11 @@ class Controller:
         for interval, nodes in selected_intervals.items():
             for node in nodes:
                 if node in started_nodes:
-                    free = started_nodes[node]
+                    free = max(started_nodes[node], now + 1)
                 elif node.running_job is not None:
-                    endlimit = node.running_job.endlimit
-                    free = (endlimit - self.bf_cycle_start).total_seconds()
-                    if endlimit <= self.time:
-                        free += self.bf_end_padding
+                    free = self._bf_job_free_time(node.running_job)
                 else:
                     continue
-                free = max(free, now + 1)
 
                 free_blocks[interval].discard(node)
                 if free < interval[1]:
