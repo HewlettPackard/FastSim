@@ -379,7 +379,7 @@ Probe on the baseline:
 
 | ID | Finding | Category | Evidence | Output change |
 |---|---|---|---|---|
-| B1 | **Stale "now" in later lock holds.** The fit test (`:1563`) is `interval_end >= interval_start + reqtime`, and a job is started "now" if `usage_block_start <= bf_secs_past` (`:1651`). But the job really starts at `self.time`, which is later than both. (a) `bf_secs_past` advances by `bf_yield_interval` (2 s) per hold while the clock advances by interval + sleep (2.5 s), so it lags elapsed time by up to 139.5 s at hold 280. (b) The fit test doesn't use "now" at all. Result: 133 of 33,256 backfill starts overran their finite free interval, median 85 s, max 105 s. In the baseline those finite ends can only be earlier backfill plans (no reservations), so each overrun delays a higher-priority job's planned start. With reservations (after R1), the same gap lets a backfilled job run into a reservation's start. Fix: `rel_now = (self.time - cycle_start)` and require `interval_end >= max(interval_start, rel_now) + reqtime`. | wrong-result | confirmed | yes, small |
+| B1 | **Stale "now" in later lock holds.** The fit test (`:1563`) is `interval_end >= interval_start + reqtime`, and a job is started "now" if `usage_block_start <= bf_secs_past` (`:1651`). But the job really starts at `self.time`, which is later than both. (a) `bf_secs_past` advances by `bf_yield_interval` (2 s) per hold while the clock advances by interval + sleep (2.5 s), so it lags elapsed time by up to 139.5 s at hold 280. (b) The fit test doesn't use "now" at all. Result: 133 of 33,256 backfill starts overran their finite free interval, median 85 s, max 105 s. In the baseline those finite ends can only be earlier backfill plans (no reservations), so each overrun delays a higher-priority job's planned start. With reservations (after R1), the same gap lets a backfilled job run into a reservation's start. Fix: `rel_now = (self.time - cycle_start)` and require `interval_end >= max(interval_start, rel_now) + reqtime`. **Fixed in #34's first PR** (`dev/202612311619-backfill-now.md`) as proposed, after SLURM (`backfill.c` reads `now` again after each yield and fits from `MAX(start_res, now)`). Re-measured on the a0b8e53 baselines: 70 overruns (median 30 s) without the plug-in, 0 with it; plus a part not counted here, jobs planned though their nodes were free in real time (430 / 260 jobs). | wrong-result | confirmed | yes, small |
 | B2 | `bf_resolution` floors both the start and the end of a planned block (`:1664-1670`), so a planned window can end up to 600 s before the job's time limit and later plans can overlap it. **Phase 4.3: matches SLURM**, which floors both ends the same way (`backfill.c:2966-2970`). Not a divergence. | — | confirmed (source) | — |
 | B3 | Any node down/up or reservation change during a cycle empties `bf_queue` (`:1946`, `:2000`, `:2008`; the comment says "even with bf_continue"). The `slurm.conf` docs say `bf_continue` keeps processing "even if job or node state changes". **Phase 4.3:** with `bf_continue`, SLURM keeps going after node changes (divergence) but ends the cycle on reservation changes (the sim matches there). With 466 nodes having down events in 3 days, this may truncate many cycles (not measured yet). | fidelity-divergence (node changes only) | confirmed (source) | yes |
 | B4 | `_prep_bf_q`'s `KeyError` handler (`:1424`) only logs, which leaves `self.bf_done` from the **previous** cycle (or unset on the first cycle, which then fails with `AttributeError`). It's reached when a reservation queue's key isn't in `partitions.free_blocks`; it's unreached in the baseline. Fix: build `bf_done` with `bf_max_reqtime.get(resv, 0)`. | wrong-result | read | no (baseline) |
@@ -971,7 +971,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 | #31 | Fair Tree ties | R4 (bug) with F4 (one PR, agreed 2026-12-31: R4 alone moves factors further from SLURM's), then F5 | R4+F4 (#72): 85% / 83% of starts move, median 3 min 45 s / 1 min 8 s; F5: 14,272 starts move (median 12 s) without the plug-in, power output identical | — | F4 is a divergence |
 | #32 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | measured (#32): 89% / 67% of starts move, median 14 min / 1 min 15 s; mean wait 5.181 → 5.131 / 4.639 → 4.631 h, median 0.551 → 0.875 h without the plug-in | — | decided: SLURM whole-cluster formula |
 | #33 | Equal-priority tie order | P1, P4, P2 (optional) | P1 inversions measured (3a.5) | — | — |
-| #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3; then B8 (performance, byte-identical; moved from #24) | B1 counts (3a.2); B3 not measured | — | B3 is a divergence |
+| #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3; then B8 (performance, byte-identical; moved from #24) | B1 measured (#34's first PR): 81% / 63% of starts move, median 11 min 12 s / 18 s; mean wait 5.131 → 5.135 / 4.631 → 4.630 h; B3 not measured | — | B3 is a divergence |
 | #35 | When scheduling passes run | L2, L3, L1 | not measured | #15 (config) | — |
 | #36 | SchedulerParameters limits not modelled | L4 | — (feature) | #35 | priority vs other work |
 | #37 | Make the same-rack wait configurable | MS1 (decided), PT1, MS2, wait clock (4.5, DR11) | `max_switch_wait: 0` measured (3a.1) | — | decided: default `all`; revisit after #38 |
@@ -1358,6 +1358,17 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     without the plug-in the median rises 0.551 → 0.875 h, and a third of
     the main pass's starts move to backfill (cause not pinned). #32
     closed; next in tier 2 is #34.
+  - #34's first note (`dev/202612311619-backfill-now.md`): B1 fixed.
+    Backfill's "now" is the time since the cycle began (lock holds are
+    `bf_yield_interval + bf_yield_sleep` apart; it used to grow by
+    `bf_yield_interval` only), and a block fits from the later of its
+    start and now, as in SLURM. New finding, fixed there: jobs started in
+    one hold could share a node once "now" is real (they start when the
+    hold ends; SLURM starts each as it goes); the harness caught it.
+    Delta on the a0b8e53 baselines: 31,981 / 25,090 starts move (median
+    11 min 12 s / 18 s); mean wait 5.131 → 5.135 / 4.631 → 4.630 h;
+    without the plug-in the median falls 0.875 → 0.686 h and the p95
+    rises 34.5 → 36.1 h. Next in #34: B5, then B6.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

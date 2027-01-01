@@ -483,10 +483,16 @@ class Controller:
         bf_max_reqtime = {reservation: max_req_time, ...}
         """
         
+        self.bf_cycle_start = None
+        """
+        The time the current backfill cycle began; the backfill map's times are
+        relative to it.
+        """
+
         self.bf_secs_past = None
         """
-        How much time has been spent backfilling. Initialized to zero with each new
-        backfilling process.
+        "Now" in the backfill map: the seconds since the cycle began, at the
+        current lock hold (#34, B1).
         """
 
         self.paused = False
@@ -1245,7 +1251,8 @@ class Controller:
         # This is is never used. Commenting this out for now -KM
         #self.bf_time = self.time
 
-        # No backfill time has elapsed
+        # The backfill map's times are relative to the cycle's start
+        self.bf_cycle_start = self.time
         self.bf_secs_past = 0
 
         # Determine the free blocks and max request times for backfilling
@@ -1420,6 +1427,13 @@ class Controller:
         Arguments:
         - n_try: how many jobs the Backfilling loop can try to schedule every time it holds the locks.
         """
+        # "Now" in the backfill map is the time since the cycle began, as
+        # SLURM reads the clock again after each lock yield (backfill.c
+        # `sched_start = time(NULL)`, and `now` per job). Lock holds fall at
+        # the cycle start plus whole yield_interval + yield_sleep periods, so
+        # adding only the yield_interval per hold fell behind (#34, B1).
+        self.bf_secs_past = (self.time - self.bf_cycle_start).total_seconds()
+
         # Get the jobs to be backfilled
         backfill_now, loop_finished = self._get_backfill_jobs(n_try)
 
@@ -1428,8 +1442,6 @@ class Controller:
 
         # loop_finished is False if there are still more jobs in the queue
         self.bf_loop_active = bool(not loop_finished and self.bf_locks_remaining)
-
-        self.bf_secs_past += self.config.bf_yield_interval.total_seconds()
 
         # Increment this count for analysis
         self.sched_backfill_num += len(backfill_now)
@@ -1452,6 +1464,17 @@ class Controller:
         - n_try: how many jobs the Backfilling loop can try to schedule every time it holds the locks.
         """
         backfill_now = []
+
+        # Nodes of the jobs started in this hold. They only start when the
+        # hold ends, so their nodes still look free; SLURM starts each job
+        # as it goes (backfill.c `_start_job`), so later jobs in the hold see
+        # them as allocated. The map can't be relied on for this: a short
+        # job's block is carved to its end floored to bf_resolution, which
+        # can be at or before "now" (#34, B1).
+        started_nodes = set()
+
+        def busy(node):
+            return node.running_job is not None or node in started_nodes
 
         # While we can try more jobs and there are still jobs in the backfill queue
         while n_try and self.bf_queue:
@@ -1520,7 +1543,10 @@ class Controller:
                 # usage_block_end. This way, you trim the usage block on both ends, with the usage block
                 # starting and ending at the optimal times to maximize the number of nodes available,
                 # then you can see how many nodes are available for the entirety of that usage block.
-                usage_block_end = usage_block_start + reqtime
+                # A block that starts before "now" can only be used from now on, so the
+                # job's end is counted from the later of the two (SLURM's
+                # `end_time = time_limit + MAX(start_res, now)`, backfill.c; #34, B1).
+                usage_block_end = max(usage_block_start, self.bf_secs_past) + reqtime
             except IndexError:
                 # It looks like this is happening because all of the nodes
                 # in the interval associated with this reservation were used
@@ -1546,8 +1572,10 @@ class Controller:
 
             for i_block, (interval, nodes) in enumerate(sorted_free_blocks):
                 # If this new interval doesn't have an end time that is late enough
-                # to accomodate this job's request time, then we skip it.
-                if interval[1] >= usage_block_end and interval[1] >= interval[0] + reqtime:
+                # to accomodate this job's request time, counted from its start or
+                # from now, whichever is later, then we skip it.
+                if (interval[1] >= usage_block_end and
+                        interval[1] >= max(interval[0], self.bf_secs_past) + reqtime):
                     # Get the valid nodes for this interval (nodes that are available to this job's partition)
                     if max_rack_wait:
                         valid_nodes = set()
@@ -1562,7 +1590,7 @@ class Controller:
                         selected_intervals[interval] = valid_nodes
                         num_free_nodes += len(valid_nodes)
                         usage_block_start = interval[0]
-                        usage_block_end = usage_block_start + reqtime
+                        usage_block_end = max(usage_block_start, self.bf_secs_past) + reqtime
                         # If this interval ends after the backfill window closes (and thus can't accomodate this job),
                         # all of the rest will as well
                         if usage_block_end > self.bf_window:
@@ -1623,9 +1651,7 @@ class Controller:
                     # Prioritise nodes that are available if job might be able to start now
                     if usage_block_start <= self.bf_secs_past:
                         selected_nodes.sort(
-                            key=lambda node: (
-                                node.running_job is not None, node.weight, node.nid
-                            ),
+                            key=lambda node: (busy(node), node.weight, node.nid),
                             reverse=True
                         )
                     else:
@@ -1642,8 +1668,9 @@ class Controller:
 
                         # Node may have been allocated by sched during the yield_sleep or a
                         # job is running overtime. Cannot schedule the job in this case
-                        if all(node.running_job is None for node in selected_nodes):
+                        if not any(busy(node) for node in selected_nodes):
                             backfill_now.append((job, selected_nodes))
+                            started_nodes.update(selected_nodes)
 
                     recompute_bf_max_reqtime = False
 
