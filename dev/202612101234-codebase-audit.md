@@ -384,10 +384,11 @@ Probe on the baseline:
 | B3 | Any node down/up or reservation change during a cycle empties `bf_queue` (`:1946`, `:2000`, `:2008`; the comment says "even with bf_continue"). The `slurm.conf` docs say `bf_continue` keeps processing "even if job or node state changes". **Phase 4.3:** with `bf_continue`, SLURM keeps going after node changes (divergence) but ends the cycle on reservation changes (the sim matches there). With 466 nodes having down events in 3 days, this may truncate many cycles (not measured yet). | fidelity-divergence (node changes only) | confirmed (source) | yes |
 | B4 | `_prep_bf_q`'s `KeyError` handler (`:1424`) only logs, which leaves `self.bf_done` from the **previous** cycle (or unset on the first cycle, which then fails with `AttributeError`). It's reached when a reservation queue's key isn't in `partitions.free_blocks`; it's unreached in the baseline. Fix: build `bf_done` with `bf_max_reqtime.get(resv, 0)`. | wrong-result | read | no (baseline) |
 | B5 | **Fixed in #34's second PR** (`dev/202701010958-backfill-rack-trim.md`): the racks are rebuilt from the blocks left after the drop; never arises on the 634b6e6 baselines, which are unchanged. Rack mode: trimming an early interval removes its nodes from `valid_nodes_by_rack` (`:1614-1616`) even when the same node is also valid through a later interval. This happens after a plan splits a node's free time in two. It undercounts, so a job can be left unplanned or unstarted when it fits. | wrong-result | read | yes, small |
-| B6 | If a "start now" job loses a node to the main scheduler during the yield (`:1658`), it isn't started, but the bookkeeping still carves its window out of the snapshot. Its nodes stay blocked for the rest of the cycle, and the job isn't retried. | inconsistency | read | yes, small |
+| B6 | **Fixed in #34's third PR** (`dev/202701011048-backfill-busy-nodes.md`): the busy nodes move in the map to their real free time and the job is tested again, as SLURM's will-run test sees current usage. Confirmed on the 634b6e6 baselines: 309 / 715 checks, in which every chosen node was busy, so no free node was carved; the harm was to the job, which could start on another rack (292 / 308) or went unplanned (17 / 407). If a "start now" job loses a node to the main scheduler during the yield (`:1658`), it isn't started, but the bookkeeping still carves its window out of the snapshot. Its nodes stay blocked for the rest of the cycle, and the job isn't retried. | inconsistency | confirmed | yes |
 | B7 | Reservation jobs are tested before all normal jobs, whatever their priority (`_prep_bf_q` appends them last, then pops from the end). The same holds in the main pass (`_sched_reservations` runs before `_sched_main`). **Phase 4.3: matches SLURM.** `sort_job_queue2` puts every job with a reservation ahead of all others, in the main scheduler and backfill. Not a divergence. | — | confirmed (source) | — |
 | B8 | Per job, `sorted(free_blocks.items())` plus a partition filter over every node of every interval (`:1519`, `:1565-1572`); `_prep_bf_map` walks every node every cycle (13% of runtime). Proposal: keep intervals sorted, and cache node sets per partition. | performance | read (profile) | no |
 | B9 | `_backfill` removes started jobs with `list.remove` (`:1456`), which is linear and leans on `Job.__eq__`. | performance | read (profile) | no |
+| B10 | Backfill plans read only the cycle-start snapshot. A node the main scheduler takes during the cycle is seen only when a start-now check meets it (B6's fix), so a job can be planned on it; a node whose job ends early stays busy in the map until the next cycle. SLURM keeps running jobs out of node_space by default (`bf_running_job_reserve` off, `backfill.c:1860`) and its will-run test sees current usage at every test (cons_tres `_will_run_test`). Found while fixing B6 (`dev/202701011048-backfill-busy-nodes.md`). | fidelity-divergence | confirmed (source) | yes, not measured |
 
 ### 3a.3 Rest of `controller.py`: reservations, node-down handling, `_end_job`, init
 
@@ -971,7 +972,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 | #31 | Fair Tree ties | R4 (bug) with F4 (one PR, agreed 2026-12-31: R4 alone moves factors further from SLURM's), then F5 | R4+F4 (#72): 85% / 83% of starts move, median 3 min 45 s / 1 min 8 s; F5: 14,272 starts move (median 12 s) without the plug-in, power output identical | — | F4 is a divergence |
 | #32 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | measured (#32): 89% / 67% of starts move, median 14 min / 1 min 15 s; mean wait 5.181 → 5.131 / 4.639 → 4.631 h, median 0.551 → 0.875 h without the plug-in | — | decided: SLURM whole-cluster formula |
 | #33 | Equal-priority tie order | P1, P4, P2 (optional) | P1 inversions measured (3a.5) | — | — |
-| #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3; then B8 (performance, byte-identical; moved from #24) | B1 measured (#34's first PR): 81% / 63% of starts move, median 11 min 12 s / 18 s; mean wait 5.131 → 5.135 / 4.631 → 4.630 h; B5 (second PR): byte-identical on both baselines; B3 not measured | — | B3 is a divergence |
+| #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3; then B8 (performance, byte-identical; moved from #24) | B1 measured (#34's first PR): 81% / 63% of starts move, median 11 min 12 s / 18 s; mean wait 5.131 → 5.135 / 4.631 → 4.630 h; B5 (second PR): byte-identical on both baselines; B6 (third PR): 23,422 / 27,172 starts move, median 52 s / 25 s; mean wait 5.135 → 5.123 / 4.630 → 4.630 h; B3 not measured | — | B3 is a divergence |
 | #35 | When scheduling passes run | L2, L3, L1 | not measured | #15 (config) | — |
 | #36 | SchedulerParameters limits not modelled | L4 | — (feature) | #35 | priority vs other work |
 | #37 | Make the same-rack wait configurable | MS1 (decided), PT1, MS2, wait clock (4.5, DR11) | `max_switch_wait: 0` measured (3a.1) | — | decided: default `all`; revisit after #38 |
@@ -1376,7 +1377,17 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     SLURM tests one set of nodes free through the job's window. Rack mode
     covers about 91% / 94% of backfill tests on the 634b6e6 baselines, but
     the undercount never arose there: both runs IDENTICAL, baselines
-    unchanged. Next in #34: B6.
+    unchanged.
+  - #34's third note (`dev/202701011048-backfill-busy-nodes.md`): B6
+    fixed. When a start-now job finds a chosen node busy (taken by the main
+    scheduler during a yield, or past its limit within OverTimeLimit +
+    KillWait), the busy nodes move in the map to their real free time and
+    the job is tested again, as SLURM's will-run test sees current usage.
+    Before, the job was left unstarted and unplanned (309 / 715 times on
+    the 634b6e6 baselines; in 292 / 308 another rack had a free node).
+    Delta: 23,422 / 27,172 starts move (median 52 s / 25 s); mean wait
+    5.135 → 5.123 / 4.630 → 4.630 h; `resub_*` 5 → 53 / 49 → 60. New finding
+    B10 (plans read only the snapshot), for a decision. Next in #34: B3.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
