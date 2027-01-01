@@ -1626,9 +1626,16 @@ class Controller:
                             # The nodes associated with this interval need to be removed from the set of valid nodes.
                             interval_nodes = selected_intervals.pop(selected_interval)
                             num_free_nodes -= len(interval_nodes)
-                            if max_rack_wait:
-                                for rack in valid_nodes_by_rack:
-                                    valid_nodes_by_rack[rack] -= interval_nodes
+                    # A node whose free time a plan split in two can be in a
+                    # removed interval and in a later one that is still
+                    # selected, so the racks are rebuilt from what remains:
+                    # the nodes free through the whole block, as in SLURM's
+                    # one avail_bitmap per job (backfill.c; #34, B5).
+                    if max_rack_wait:
+                        valid_nodes_by_rack = defaultdict(set)
+                        for interval_nodes in selected_intervals.values():
+                            for node in interval_nodes:
+                                valid_nodes_by_rack[node.rack].add(node)
 
                     # We may have just removed nodes, check to make sure we still have enough for this job
                     if max_rack_wait:
