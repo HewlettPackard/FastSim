@@ -1471,50 +1471,63 @@ class Controller:
         # them as allocated. The map can't be relied on for this: a short
         # job's block is carved to its end floored to bf_resolution, which
         # can be at or before "now" (#34, B1).
-        started_nodes = set()
+        # Each maps a node to its job's end, relative to the cycle start.
+        started_nodes = {}
 
         def busy(node):
             return node.running_job is not None or node in started_nodes
 
+        # A job whose start-now nodes turned out busy, to be tested again at
+        # once after those nodes are moved to their real free time (#34, B6)
+        retry = None
+        retried = None
+
         # While we can try more jobs and there are still jobs in the backfill queue
-        while n_try and self.bf_queue:
-            # Get the next job in the queue
-            job = self.bf_queue.pop()
+        while (n_try and self.bf_queue) or retry is not None:
+            if retry is not None:
+                # The same test again, so it doesn't count as another try
+                job, reqtime = retry
+                retry = None
+                retried = job
+                resv = job.reservation
+            else:
+                # Get the next job in the queue
+                job = self.bf_queue.pop()
 
-            # If this job should be held due to reaching QOS limits, skip it
-            if job.partition_qos.hold_job(job):
-                continue
-
-            # sched loop could've scheduled between loops
-            if (
-                job.state == JobState.RUNNING or
-                job.state == JobState.COMPLETED or
-                job.state == JobState.CANCELLED
-            ):
-                continue
-
-            n_try -= 1
-
-            # NOTE: If there is no reservation, resv will be the empty string
-            resv = job.reservation
-
-            # If this reservation has no more jobs that can be backfilled, skip this job
-            try:
-                if self.bf_done[resv]:
+                # If this job should be held due to reaching QOS limits, skip it
+                if job.partition_qos.hold_job(job):
                     continue
-            except KeyError:
-                logging.info(f'resv {resv} not found in bf_done')
-                continue
 
-            # This reservation is 'done' if the maximum request time is less than 
-            # minimum request time of any job in this reservation
-            self.bf_done[resv] = (
-                next(iter(self.bf_job_ordered_reqtimes[resv].values())) >
-                self.bf_max_reqtime[resv]
-            )
+                # sched loop could've scheduled between loops
+                if (
+                    job.state == JobState.RUNNING or
+                    job.state == JobState.COMPLETED or
+                    job.state == JobState.CANCELLED
+                ):
+                    continue
 
-            # Get the request time for this job
-            reqtime = self.bf_job_ordered_reqtimes[resv].pop(job)
+                n_try -= 1
+
+                # NOTE: If there is no reservation, resv will be the empty string
+                resv = job.reservation
+
+                # If this reservation has no more jobs that can be backfilled, skip this job
+                try:
+                    if self.bf_done[resv]:
+                        continue
+                except KeyError:
+                    logging.info(f'resv {resv} not found in bf_done')
+                    continue
+
+                # This reservation is 'done' if the maximum request time is less than
+                # minimum request time of any job in this reservation
+                self.bf_done[resv] = (
+                    next(iter(self.bf_job_ordered_reqtimes[resv].values())) >
+                    self.bf_max_reqtime[resv]
+                )
+
+                # Get the request time for this job
+                reqtime = self.bf_job_ordered_reqtimes[resv].pop(job)
 
             # Get the free blocks (interval, nodes) for this reservation
             free_blocks = self.bf_free_blocks[resv]
@@ -1677,7 +1690,25 @@ class Controller:
                         # job is running overtime. Cannot schedule the job in this case
                         if not any(busy(node) for node in selected_nodes):
                             backfill_now.append((job, selected_nodes))
-                            started_nodes.update(selected_nodes)
+                            for node in selected_nodes:
+                                started_nodes[node] = self.bf_secs_past + reqtime
+                        elif retried is not job:
+                            # The map is the cycle-start snapshot, so it shows
+                            # these nodes free. SLURM's will-run test sees
+                            # current usage: it starts the job on nodes that
+                            # are free, or plans it for when the busy ones free
+                            # up (cons_tres job_test.c _will_run_test). So the
+                            # busy nodes move to their real free time and the
+                            # job is tested again (#34, B6).
+                            self._bf_move_busy_nodes(
+                                free_blocks, selected_intervals, started_nodes
+                            )
+                            retry = (job, reqtime)
+                            break
+                        # Tested again and still busy (not seen on the
+                        # baselines): as SLURM does when a start fails, the
+                        # nodes are reserved anyway (backfill.c "Drop through
+                        # and reserve these resources").
 
                     recompute_bf_max_reqtime = False
 
@@ -1782,6 +1813,45 @@ class Controller:
                     break
 
         return backfill_now, not self.bf_queue
+
+    def _bf_move_busy_nodes(self, free_blocks, selected_intervals, started_nodes):
+        """
+        Move the busy nodes of a job's start-now blocks to when they really
+        free up, as SLURM's will-run test would predict (#34, B6).
+
+        A node is busy if a job started on it since the map's snapshot (by the
+        main scheduler during a yield, or earlier in this hold by backfill), or
+        if its job has passed its time limit and is still running, within
+        OverTimeLimit + KillWait. Its
+        free time is its job's end, or, once that has passed, the end plus
+        OverTimeLimit and KillWait, as `_prep_bf_map` sets it and as SLURM
+        guesses it (`_guess_job_end`), and at least just after now.
+
+        Arguments:
+        - free_blocks: the reservation's map, {(start, end): set(nodes)}.
+        - selected_intervals: the job's blocks, {(start, end): set(nodes)}.
+        - started_nodes: nodes of the jobs backfill started in this hold, mapped
+          to their job's end.
+        """
+        now = self.bf_secs_past
+        for interval, nodes in selected_intervals.items():
+            for node in nodes:
+                if node in started_nodes:
+                    free = started_nodes[node]
+                elif node.running_job is not None:
+                    endlimit = node.running_job.endlimit
+                    free = (endlimit - self.bf_cycle_start).total_seconds()
+                    if endlimit <= self.time:
+                        free += self.bf_end_padding
+                else:
+                    continue
+                free = max(free, now + 1)
+
+                free_blocks[interval].discard(node)
+                if free < interval[1]:
+                    free_blocks[(free, interval[1])].add(node)
+            if not free_blocks[interval]:
+                free_blocks.pop(interval)
 
     def _check_down_nodes(self):
         """
