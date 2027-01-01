@@ -388,7 +388,7 @@ Probe on the baseline:
 | B7 | Reservation jobs are tested before all normal jobs, whatever their priority (`_prep_bf_q` appends them last, then pops from the end). The same holds in the main pass (`_sched_reservations` runs before `_sched_main`). **Phase 4.3: matches SLURM.** `sort_job_queue2` puts every job with a reservation ahead of all others, in the main scheduler and backfill. Not a divergence. | — | confirmed (source) | — |
 | B8 | Per job, `sorted(free_blocks.items())` plus a partition filter over every node of every interval (`:1519`, `:1565-1572`); `_prep_bf_map` walks every node every cycle (13% of runtime). Proposal: keep intervals sorted, and cache node sets per partition. | performance | read (profile) | no |
 | B9 | `_backfill` removes started jobs with `list.remove` (`:1456`), which is linear and leans on `Job.__eq__`. | performance | read (profile) | no |
-| B10 | Backfill plans read only the cycle-start snapshot. A node the main scheduler takes during the cycle is seen only when a start-now check meets it (B6's fix), so a job can be planned on it; a node whose job ends early stays busy in the map until the next cycle. SLURM keeps running jobs out of node_space by default (`bf_running_job_reserve` off, `backfill.c:1860`) and its will-run test sees current usage at every test (cons_tres `_will_run_test`). Found while fixing B6 (`dev/202701011048-backfill-busy-nodes.md`). **Measured with B3 (#34's fourth PR):** on day 3, 35–43% of idle nodes at a lock hold are not free in the map on master; with B3's longer cycles 43–52%, which raises day-3 waits. Next in #34, before B8 (agreed 2027-01-01). | fidelity-divergence | confirmed (source, probe) | yes |
+| B10 | **Fixed in #34's fifth PR** (`dev/202701011653-backfill-current-usage.md`): at each lock hold the map takes in the nodes whose free interval changed (job ended early, job started, swap), so each test sees current usage; on the b2403eb baselines the map hid 13–52% / 11–43% of idle node-hours during cycles (days 1–3). Backfill plans read only the cycle-start snapshot. A node the main scheduler takes during the cycle is seen only when a start-now check meets it (B6's fix), so a job can be planned on it; a node whose job ends early stays busy in the map until the next cycle. SLURM keeps running jobs out of node_space by default (`bf_running_job_reserve` off, `backfill.c:1860`) and its will-run test sees current usage at every test (cons_tres `_will_run_test`). Found while fixing B6 (`dev/202701011048-backfill-busy-nodes.md`). **Measured with B3 (#34's fourth PR):** on day 3, 35–43% of idle nodes at a lock hold are not free in the map on master; with B3's longer cycles 43–52%, which raises day-3 waits. Next in #34, before B8 (agreed 2027-01-01). | fidelity-divergence | confirmed (source, probe) | yes |
 
 ### 3a.3 Rest of `controller.py`: reservations, node-down handling, `_end_job`, init
 
@@ -972,7 +972,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 | #31 | Fair Tree ties | R4 (bug) with F4 (one PR, agreed 2026-12-31: R4 alone moves factors further from SLURM's), then F5 | R4+F4 (#72): 85% / 83% of starts move, median 3 min 45 s / 1 min 8 s; F5: 14,272 starts move (median 12 s) without the plug-in, power output identical | — | F4 is a divergence |
 | #32 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | measured (#32): 89% / 67% of starts move, median 14 min / 1 min 15 s; mean wait 5.181 → 5.131 / 4.639 → 4.631 h, median 0.551 → 0.875 h without the plug-in | — | decided: SLURM whole-cluster formula |
 | #33 | Equal-priority tie order | P1, P4, P2 (optional) | P1 inversions measured (3a.5) | — | — |
-| #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3, B10; then B8 (performance, byte-identical; moved from #24) | B1 measured (#34's first PR): 81% / 63% of starts move, median 11 min 12 s / 18 s; mean wait 5.131 → 5.135 / 4.631 → 4.630 h; B5 (second PR): byte-identical on both baselines; B6 (third PR): 23,422 / 27,172 starts move, median 52 s / 25 s; mean wait 5.135 → 5.123 / 4.630 → 4.630 h; B3 (fourth PR): 36,361 / 35,024 starts move, median 12 min 40 s / 2 min 22 s; mean wait 5.123 → 5.335 / 4.630 → 4.730 h (through B10's stale map); B10 next | — | B3 is a divergence |
+| #34 | Backfill correctness and `bf_continue` | B1, B5, B6, B3, B10; then B8 (performance, byte-identical; moved from #24) | B1 measured (#34's first PR): 81% / 63% of starts move, median 11 min 12 s / 18 s; mean wait 5.131 → 5.135 / 4.631 → 4.630 h; B5 (second PR): byte-identical on both baselines; B6 (third PR): 23,422 / 27,172 starts move, median 52 s / 25 s; mean wait 5.135 → 5.123 / 4.630 → 4.630 h; B3 (fourth PR): 36,361 / 35,024 starts move, median 12 min 40 s / 2 min 22 s; mean wait 5.123 → 5.335 / 4.630 → 4.730 h (through B10's stale map); B10 (fifth PR): 37,048 / 36,873 starts move, median 28 min 31 s / 8 min 22 s; mean wait 5.335 → 4.997 / 4.730 → 4.635 h; B8 next | — | B3 is a divergence |
 | #35 | When scheduling passes run | L2, L3, L1 | not measured | #15 (config) | — |
 | #36 | SchedulerParameters limits not modelled | L4 | — (feature) | #35 | priority vs other work |
 | #37 | Make the same-rack wait configurable | MS1 (decided), PT1, MS2, wait clock (4.5, DR11) | `max_switch_wait: 0` measured (3a.1) | — | decided: default `all`; revisit after #38 |
@@ -1008,7 +1008,7 @@ first. Divergences come after, once their decisions are made.
 2. Divergences:
    - #33
    - #31 (F4, F5): moved up with R4
-   - #34 (B3, then B10, agreed 2027-01-01)
+   - #34 (B3, then B10, agreed 2027-01-01; both done, B8 left)
    - #35
    - #37 (wait clock)
    - #42
@@ -1397,6 +1397,17 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     Delta: 36,361 / 35,024 starts move; mean wait 5.123 → 5.335 / 4.630 →
     4.730 h, all on day 3: longer cycles run on the stale map (B10), which
     a probe measured. Agreed: B10 next, then B8. Next in #34: B10.
+  - #34's fifth note (`dev/202701011653-backfill-current-usage.md`): B10
+    fixed. `Partitions` records nodes whose free interval changed, and at
+    each lock hold backfill brings them up to date in its map: a node
+    whose job ended early is free from now, a node a job took loses its
+    free time before that job's end. Each test then sees current usage, as
+    SLURM's will-run does. The map hid 13% / 31% / 52% (no plug-in) and
+    11% / 24% / 43% (power) of idle node-hours during cycles on days 1–3 of
+    the b2403eb baselines. Delta: 37,048 / 36,873 starts move; mean wait
+    5.335 → 4.997 / 4.730 → 4.635 h; runtime +10% / +21%, nearly all from
+    backfill work the stale map skipped (the sync is 1.7 s). Next in #34:
+    B8.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;
