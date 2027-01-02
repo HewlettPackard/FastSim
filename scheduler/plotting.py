@@ -92,6 +92,9 @@ def compute_wait_event_df(df, by=None):
             'delta_sum': -submit_hr,
             'order': 0
         })
+        # A job that never started (the run stops at sim_end, #29) waits to
+        # the end of the curve: it has no departure.
+        departures = departures[new_df['start'].notna().to_numpy()]
 
         events = pd.concat([arrivals, departures], ignore_index=True)
         events.sort_values(by=['time', 'order'], inplace=True)
@@ -503,14 +506,22 @@ def _node_count_spans(segments: pd.DataFrame) -> pd.DataFrame:
     return spans.reset_index(drop=True)
 
 
-def _queue_entries(segments: pd.DataFrame) -> pd.DataFrame:
+def _queue_entries(segments: pd.DataFrame, sim_jobs: pd.DataFrame) -> pd.DataFrame:
     """
     Each simulated job and resub_* piece once, as it waited on the sim's
     queue: its submit, first start, starting node count and work
-    (``runtime``, also as ``runtime_orig``), from its first segment.
+    (``runtime``, also as ``runtime_orig``), from its first segment. A job
+    that never started has no segment, so it comes from ``sim_jobs`` with no
+    start: it is on the queue until the run ends (#29).
     """
     first = segments.sort_values(["jid", "start"], kind="stable").drop_duplicates("jid")
-    return first.assign(runtime_orig=first["runtime"]).reset_index(drop=True)
+    first = first.assign(runtime_orig=first["runtime"]).reset_index(drop=True)
+    unstarted = sim_jobs[sim_jobs["start"].isna()]
+    if unstarted.empty:
+        return first
+    unstarted = unstarted.assign(runtime=unstarted["runtime_orig"])
+    unstarted = unstarted[[c for c in first.columns if c in unstarted.columns]]
+    return pd.concat([first, unstarted.reset_index(drop=True)], ignore_index=True)
 
 
 # -----------------------------
@@ -652,7 +663,7 @@ def run_all_plots(true_jobs_df: pd.DataFrame,
     true_waiting, sim_waiting, compare_waiting = waiting(true_jobs_df), waiting(sim_jobs_df), waiting(compare_df)
     window_waits = ("true_window_wait_time", "sim_window_wait_time")
     sim_spans = _node_count_spans(sim_segments_df)
-    sim_queue = _queue_entries(sim_segments_df)
+    sim_queue = _queue_entries(sim_segments_df, sim_jobs_df)
 
     print(" 1) Average Wait Time Over Time — Overall")
     true_event_df = compute_wait_event_df(true_waiting)

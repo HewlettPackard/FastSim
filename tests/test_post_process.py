@@ -319,12 +319,27 @@ def test_node_use_joins_segments_across_swaps_and_the_queue_has_each_piece(tmp_p
             "NodeName|TimeStart|TimeEnd|State|Reason\n"
             f"n1|{t('01:30:00').isoformat()}|{t('05:00:00').isoformat()}|DOWN|test\n"
             f"n4|{t('02:00:00').isoformat()}|{t('05:00:00').isoformat()}|DOWN|test\n")})
-    segments = processed(results)[3]
+    _, _, sim_jobs, segments, _ = processed(results)
     spans = plotting._node_count_spans(segments)
     # One span per constant node count: job 1's swap is not a node-use event.
     counts = {jid: list(group.nodes) for jid, group in spans.groupby("jid")}
     assert counts["1"] == [2] and counts["2"] == [2, 1] and len(segments) > len(spans)
-    queue = by_jid(plotting._queue_entries(segments))
+    queue = by_jid(plotting._queue_entries(segments, sim_jobs))
     assert sorted(queue.index) == ["1", "2", "resub_2_n4"]
     assert queue.loc["2", "nodes"] == 2 and queue.loc["2", "runtime_orig"] == pd.Timedelta(hours=2)
     assert queue.loc["resub_2_n4", "submit"] == results.loc["resub_2_n4", "submit"]
+
+
+def test_a_job_not_started_by_sim_end_is_on_the_queue_until_the_end(tmp_path):
+    # Job 1 holds both nodes past sim_end, so job 2 never starts (#29). It
+    # has no segment, but it waited on the sim's queue from its submit.
+    results = run_sim(tmp_path, TWO_NODES, [
+        trace("1", "01:00:00", "01:00:00", "2024-01-03T02:00:00", 2),
+        trace("2", "01:10:00", "01:10:00", "02:10:00", 2)])
+    assert pd.isna(results.loc["2", "start"])
+    _, _, sim_jobs, segments, _ = processed(results)
+    assert "2" not in set(segments.jid)
+    queue = by_jid(plotting._queue_entries(segments, sim_jobs))
+    assert sorted(queue.index) == ["1", "2"]
+    assert queue.loc["2", "submit"] == t("01:10:00") and pd.isna(queue.loc["2", "start"])
+    assert queue.loc["2", "nodes"] == 2 and queue.loc["2", "runtime"] == pd.Timedelta(hours=1)

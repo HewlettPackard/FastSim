@@ -70,7 +70,7 @@ impromptu_reservation_names: ["*repair*"]
 
 initialize: True # Whether to start the simulator with an intial state at sim_start
 sim_start: '2025-01-01T00:00:00'
-sim_end: '2025-02-01T00:00:00'
+sim_end: '2025-02-01T00:00:00'   # the run stops here: no job starts after it
 
 
 # Default power-per-node

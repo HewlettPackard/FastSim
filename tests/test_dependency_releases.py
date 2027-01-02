@@ -124,9 +124,9 @@ def test_a_job_the_main_scheduler_cancels_early_releases_jobs_that_wait_on_it(tm
     r = run(tmp_path, [
         row("2", "00:01", "01:00", dependency="afterany:1"),
         row("1", "00:10", "03:00", name="a", cancelled=True),
-        row("3", "03:00", "03:30", name="b"),  # keeps the run going (L6)
     ])
-    assert set(r.index) == {"2", "3"}
+    # With nothing else left, the run still goes on to release job 2 (L6).
+    assert set(r.index) == {"2"}
     assert soon_after(r.start["2"], at("00:10"))
 
 
@@ -135,12 +135,12 @@ def test_a_job_a_reservation_scheduler_cancels_early_releases_jobs_that_wait_on_
     r = run(tmp_path, [
         row("2", "00:01", "01:00", dependency="afterany:1"),
         row("1", "00:10", "03:00", name="a", cancelled=True, reservation="r"),
-        row("3", "03:00", "03:30", name="b"),  # keeps the run going (L6)
     ], dumps={"resv_dump_current": (
         "RESV_NAME|START_TIME|END_TIME|NODELIST\n"
         "r|2024-01-02T00:00:00|2024-01-03T00:00:00|n[1-2]\n"
     )})
-    assert set(r.index) == {"2", "3"}
+    # With nothing else left, the run still goes on to release job 2 (L6).
+    assert set(r.index) == {"2"}
     assert soon_after(r.start["2"], at("00:10"))
 
 
@@ -180,13 +180,13 @@ def test_a_job_rejected_after_its_dependents_were_submitted_releases_them(tmp_pa
     r = run(tmp_path, [
         row("1", "00:01", "01:00", dependency="afterok:2"),
         row("2", "00:30", "01:00", name="a", user="z"),
-        # Keeps the run going past the reject: the main loop stops when
-        # nothing is left to submit, queued or running, before the next
-        # step would release job 1 (#62's note).
-        row("3", "03:00", "03:30", name="b"),
     ], assocs_dump=assocs_dump)
-    assert set(r.index) == {"1", "3"}
+    # Nothing else is left after the reject, and the run still goes on to
+    # release job 1. Before, it ended first (L6); #29 runs it to sim_end
+    # while a job waits.
     assert soon_after(r.start["1"], at("00:30"))
+    # Job 2 is in the results with no start.
+    assert r.state["2"] == "REJECTED" and pd.isna(r.start["2"])
 
 
 # --- singleton --------------------------------------------------------------------

@@ -967,7 +967,7 @@ Tier 2 (behaviour-changing; one PR per finding):
 |---|---|---|---|---|---|
 | #27 | `default_queue_depth` lost when parsing SchedulerParameters; delta report tool | R7 | measured (3b): 20% of starts move, mostly by seconds; mean wait 5.140 → 5.142 h | — | — |
 | #28 | Initial state at sim start | R9, R10 | not measured | — | — |
-| #29 | Jobs still pending at `sim_end` are dropped | R8 | not measured (likely large) | #26 (metrics) | decided: keep all jobs, stop at `sim_end`, window-truncated metrics |
+| #29 | Jobs still pending at `sim_end` are dropped | stop at `sim_end` (+ L6, L8), R8, DR13, DR15 | stop at `sim_end` (first PR): window metrics identical on both baselines, 891 / 897 jobs written as running at `sim_end` and 1 / 30 with no start; R8 prototype (measured in chat): 2,618 jobs added, 89% / 90% of starts move | #26 (metrics) | decided: keep all jobs, stop at `sim_end`, window-truncated metrics |
 | #30 | Node-down shrink/terminate leaks QOS quota, power and energy | R3 | harness: quota and power drift (3a) | — | — |
 | #31 | Fair Tree ties | R4 (bug) with F4 (one PR, agreed 2026-12-31: R4 alone moves factors further from SLURM's), then F5 | R4+F4 (#72): 85% / 83% of starts move, median 3 min 45 s / 1 min 8 s; F5: 14,272 starts move (median 12 s) without the plug-in, power output identical | — | F4 is a divergence |
 | #32 | Job-size priority factor is effectively zero | R5 (+ 256 literal) | measured (#32): 89% / 67% of starts move, median 14 min / 1 min 15 s; mean wait 5.181 → 5.131 / 4.639 → 4.631 h, median 0.551 → 0.875 h without the plug-in | — | decided: SLURM whole-cluster formula |
@@ -1417,6 +1417,24 @@ Noted while reading `_sched_main`, `_sched_reservations` and
     92.7 → 25.9 s / 92.6 → 19.1 s; wall time 255.7 → 187.0 s (−27%) / 249.6 → 174.9 s (−30%). Measured and left: node sets per
     partition, grouping `_prep_bf_map` by job (slower). #34 is closed; next
     in the tier-2 order is #29 (R8).
+  - #29's first note (`dev/202701021011-stop-at-sim-end.md`): the run
+    stops at `sim_end` (no job starts after it), and every job read has a
+    row: running jobs with their scheduled end, unstarted ones with no
+    start. Jobs waiting on a dependency, a reservation or a QOS submit hold
+    keep the run going to `sim_end`, which fixes L6; the stop bounds L8.
+    Plotting counted a job with no start wrongly (wait over time) or not at
+    all (queue); fixed. Nothing before `sim_end` changes: window summary
+    identical, logs exact prefixes, harness only R2. R8 measured first with
+    an observe-only reader probe: the input drops 2,477 of 8,606 jobs
+    queued at sim start (all 1-node standby jobs of 2 users) and 141 of
+    31,987 window submissions, as the audit found; every job submitted by
+    `sim_end` ended before the dump, so the trace is complete. New: DR16
+    (QOS limits are the dump's, not the window's: 864 of those queued jobs
+    carry the trace reason `QOSMaxNodePerUserLimit`, but the dump's limit
+    for their partition QOS, `node=10000` per user, can't bind on 2,106
+    nodes; same family as Q17, for #52). DR13 and DR15 stay inert after R8:
+    every split and `RESIZING` record ended before 2024-09-01. Next: R8's
+    input change.
 - The research decisions phase 4 surfaced are folded into the phase 5
   decision list:
   - expired-reservation hold path → 10;

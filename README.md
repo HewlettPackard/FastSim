@@ -58,7 +58,6 @@ Some notable behaviors are not implemented (or only partially approximated):
 - Heterogeneous jobs (each component is simulated as a separate job)
 - OR (`?`) dependencies on a job array (the run stops with `NotImplementedError`)
 - `afterok`/`afternotok` dependencies are treated as `afterany`, and `+time` offsets are ignored
-- Jobs still waiting when the run ends (on a dependency, a reservation or a QOS submit hold) and jobs rejected at submit are not in the results; the run log ends with a warning that counts them
 - Jobs are chosen by what really happened: a job that started after `sim_end` is never simulated, even if it was queued at `sim_start` or submitted in the window, so the simulated queue is shorter than the real one (R8, #29)
 - Jobs cancelled while pending are dropped from the trace, so they never queue, compete for priority or count against submit limits (DR1, #39)
 - A node that drains is treated as down: its running jobs are moved to other nodes or shrunk instead of finishing (FD1, #42)
@@ -262,7 +261,7 @@ Most commonly edited keys include:
 
 - `considered_partitions` — list of partitions to simulate (jobs in other partitions are ignored)
 - `initialize` — whether to build an initial running state at sim_start
-- `sim_start`, `sim_end` — ISO8601 timestamps, e.g. 2025-01-01T00:00:00
+- `sim_start`, `sim_end` — ISO8601 timestamps, e.g. 2025-01-01T00:00:00. The run stops at `sim_end`: no job starts after it (#29)
 - `save_interval_steps` — checkpoint interval in steps
 - `bd_threshold` — minimum runtime (minutes) in the bounded slowdown of the end-of-run summary
 
@@ -364,7 +363,7 @@ Example:
 
 Optional:
 
-- `--max_steps N` — stop after N simulation steps (0 means run until complete)
+- `--max_steps N` — stop after N simulation steps (0 means run to `sim_end`); the jobs left then are not written
 
 Tip: Always provide `--output`. In offline mode FastSim saves the final job history to that pickle path.
 
@@ -511,7 +510,13 @@ Requests are JSON objects:
 
 ## Output Format
 
-In offline mode, FastSim writes a pickle (Pandas DataFrame) containing the simulated job history (completed jobs). The columns are derived from the internal Job object and typically include fields like:
+In offline mode, FastSim writes a pickle (Pandas DataFrame) containing the simulated job history. The run stops at `sim_end` (#29), and every job the simulator read has a row:
+
+- jobs that finished, in the order they ended;
+- then jobs still running at `sim_end`, with `state` `RUNNING` and their scheduled `end` (start + runtime);
+- then jobs that never started, with no `start` or `end`, their `state` (e.g. `PRIORITY`, `DEPENDENCY`, `QOS_SUBMIT`, `REJECTED`) and `last_skip` (the scheduler's last reason). The run log ends with a warning that counts them by where they waited.
+
+Jobs cancelled while pending before the stop are not written (#39). The columns are derived from the internal Job object and typically include fields like:
 
 - `jid`, `trace_jid` (the trace job whose work it carries: `jid` itself, or the original job's for a `resub_*` job), `user`, `account`, `name`
 - `submit`, `start`, `end`, `runtime`, `reqtime` (for a job running at `sim_start`, `runtime` and `reqtime` are what was left at `sim_start`)

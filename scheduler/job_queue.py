@@ -45,7 +45,9 @@ class Queue:
     _enqueue
     _sort_changed_queues
     pending_lists
+    unstarted_jobs
     leftover_jobs
+    waiting
     _check_dependencies
     _check_qos_holds
     _check_cancel_jobs
@@ -430,33 +432,55 @@ class Queue:
         """
         return [self.queue, *self.reservations.values(), self.waiting_dependency]
 
-    def leftover_jobs(self):
+    def unstarted_jobs(self):
         """
-        Count the jobs that are still waiting, by where they wait and why.
-        Called when the run ends: none of these jobs ever started, so none
-        of them appear in the results (#18, Q2).
-
-        Returns: a Counter keyed by (where, reason)
+        The jobs that never started, with where they wait and why, as
+        (where, reason, job) in a fixed order. Called when the run ends: the
+        controller writes them to the results with no start (#29).
         """
-        leftovers = Counter()
+        jobs = []
+        for job in reversed(self.all_jobs):
+            jobs.append(("not yet submitted", "submitted after the run ended", job))
         for job in self.queue:
-            leftovers[("main queue", job.last_skip or "never considered")] += 1
+            jobs.append(("main queue", job.last_skip or "never considered", job))
         for res in sorted(self.reservations):
             for job in self.reservations[res]:
-                leftovers[("reservation queue", job.last_skip or "never considered")] += 1
+                jobs.append(("reservation queue", job.last_skip or "never considered", job))
         for job in self.waiting_dependency:
             dependency = job.dependency
             if dependency.singleton and dependency.conditions_met:
-                reason = "singleton: an earlier job with the same name and user never finished"
+                reason = "singleton: an earlier job with the same name and user had not finished"
             else:
-                reason = "dependency never satisfied"
-            leftovers[("waiting on a dependency", reason)] += 1
+                reason = "dependency not satisfied"
+            jobs.append(("waiting on a dependency", reason, job))
         for qos in sorted(self.qos_submit_held, key=lambda q: q.name):
-            if self.qos_submit_held[qos]:
-                leftovers[("QOS submit hold", f"QOS {qos.name}")] += len(self.qos_submit_held[qos])
-        if self.rejected:
-            leftovers[("rejected at submit", "zero association quota")] += len(self.rejected)
-        return leftovers
+            for job in self.qos_submit_held[qos]:
+                jobs.append(("QOS submit hold", f"QOS {qos.name}", job))
+        for job in self.rejected:
+            jobs.append(("rejected at submit", "zero association quota", job))
+        return jobs
+
+    def leftover_jobs(self):
+        """
+        Count the jobs that never started, by where they wait and why
+        (``unstarted_jobs``).
+
+        Returns: a Counter keyed by (where, reason)
+        """
+        return Counter((where, reason) for where, reason, _ in self.unstarted_jobs())
+
+    def waiting(self):
+        """
+        Whether any submitted job is still waiting somewhere other than the
+        main queue: on a dependency, in a reservation queue or under a QOS
+        submit hold. Such a job can still be released by a later pass, so
+        the run goes on until sim_end (L6, #29).
+        """
+        return bool(
+            self.waiting_dependency
+            or any(self.reservations.values())
+            or any(self.qos_submit_held.values())
+        )
 
     def _check_dependencies(self, running_jobs):
         """
