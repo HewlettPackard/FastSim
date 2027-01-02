@@ -643,16 +643,19 @@ class Controller:
         """
         Run the simulation from start to finish.
 
+        The run stops at sim_end: events at sim_end itself are run, and no
+        job starts after it (#29). Only the window matters: after sim_end the
+        trace has no more submissions, so the cluster would empty and jobs
+        would start in slots that weren't really open. The run stops earlier
+        only when no job is left anywhere. Jobs still running at the stop are
+        written to the results with their scheduled end, and jobs that never
+        started with no start (``_record_jobs_at_end``).
+
         If max_steps is given, the simulator will stop when it has completed that
-        number of steps. Otherwise, it will run until there are no more running jobs
-        and there are no more jobs left to be submitted.
+        number of steps, without writing the jobs left at the stop.
 
         The beginning of the simulation will suffer from ramp-up effects as the cluster
         gets filled with jobs, so it is advisable to start the simulation at a down time.
-
-        The results of the simulation for time after the last job is submitted are not reliable
-        because it does not capture the jobs that were submitted after this (because those
-        jobs were submitted after the job trace data was gathered).
 
         The simulator results will be saved to the results output file every 100k steps.
 
@@ -694,13 +697,18 @@ class Controller:
         # next_fairtree_time keeps track of when to recalculate the fairtree for the FairShare algorithm
         next_fairtree_time = self.time + self.config.PriorityCalcPeriod
 
-        # While there are any jobs left to be queued, any jobs in the queue, or any running jobs,
-        # continue the simulation. Jobs still waiting elsewhere (on a dependency, a reservation
-        # or a QOS submit hold) don't keep it going; they are reported when it ends.
+        # Run until sim_end while any job is left: to submit, queued, running,
+        # or waiting on a dependency, a reservation or a QOS submit hold. A
+        # waiting job can be released by a later pass (a reject or a cancel
+        # releases its dependents at the next one), so it keeps the run
+        # going too (L6). Stopping at sim_end also ends a run whose job is
+        # held for good (L8).
+        sim_end = pd.Timestamp(self.config.sim_end)
         stopped_early = False
-        while self.queue.all_jobs or self.queue.queue or self.running_jobs:
+        while (self.queue.all_jobs or self.queue.queue or self.running_jobs
+               or self.queue.waiting()):
             # Skip forward to the next relevant time
-            self.time = min(
+            next_time = min(
                 next_bf_time, # the next time the backfill loop will start
                 next_sched_time, # the next scheduled time for the main scheduler to run
                 next_fairtree_time, # the next time to calculate the fairtree
@@ -709,6 +717,9 @@ class Controller:
                 # a delayed main scheduler run, when one is waiting (None otherwise)
                 *([small_sched_waiting_time] if small_sched_waiting_time is not None else []),
             )
+            if next_time > sim_end:
+                break
+            self.time = next_time
 
             # Whether we should run the main and reservation schedulers
             run_main_and_resv_scheduler = False
@@ -807,10 +818,10 @@ class Controller:
                 self.resume()
 
 
-        # We're done! Report jobs that never started (none when stopped early
-        # by the step limit, since everything left then is expected).
+        # We're done! Write the jobs left at the stop to the results (not when
+        # stopped early by the step limit: the run is then incomplete).
         if not stopped_early:
-            self._report_leftover_jobs()
+            self._record_jobs_at_end(sim_end)
 
         elapsed = time.time() - sim_start
         print(
@@ -819,19 +830,52 @@ class Controller:
             )
         )
 
-    def _report_leftover_jobs(self):
+    def _record_jobs_at_end(self, sim_end):
         """
-        Warn about jobs still waiting when the run ends. They never started,
-        so they have no row in the results (#18, Q2; recording them is #29).
+        Write the jobs left when the run ends to the results (#29), after the
+        jobs that finished, and report them.
+
+        - Running jobs keep their scheduled end (start + runtime) and state
+          RUNNING, in the order they end. Their energy counts up to
+          sim_end: jobs still run only when the run stopped there.
+        - Jobs that never started have no start or end and keep their state
+          (and ``last_skip``, the scheduler's reason), in
+          ``Queue.unstarted_jobs`` order. A job rejected at submit is
+          written too: it is a trace job, so the results keep one row per
+          job the simulator read.
         """
-        leftovers = self.queue.leftover_jobs()
-        if not leftovers:
+        running = list(reversed(self.running_jobs))
+        for job in running:
+            self.total_energy += self._job_energy(job, sim_end)
+        self.job_history.extend(running)
+        if running:
+            print_and_log(self.print_log,
+                          f"\n{len(running)} jobs still running at sim_end ({sim_end}) are in the "
+                          "results with their scheduled end")
+
+        unstarted = self.queue.unstarted_jobs()
+        self.job_history.extend(job for _, _, job in unstarted)
+        if not unstarted:
             return
+        leftovers = self.queue.leftover_jobs()
         print_and_log(self.print_log,
-                      f"\nWARNING: {sum(leftovers.values())} jobs never started and are "
-                      "not in the results:")
+                      f"\nWARNING: {len(unstarted)} jobs had not started when the run ended "
+                      f"at {self.time} and are in the results with no start:")
         for (where, reason), count in sorted(leftovers.items()):
             print_and_log(self.print_log, f"WARNING:   {count:6d}  {where}: {reason}")
+
+    def _job_energy(self, job, until):
+        """
+        A job's energy in GJ: its node count over each stretch of
+        node_timeline, up to ``until``. A shrunk job ran more nodes before its
+        shrinks, and a job ended by a node-down event ran only until then
+        (R3, #30).
+        """
+        stretches = job.node_timeline + [(until, 0)]
+        return job.true_node_power * sum(
+            nodes * (end - since).total_seconds()
+            for (since, nodes), (end, _) in zip(stretches, stretches[1:])
+        ) / 1e+9
 
     def _step(self, run_main_and_resv_scheduler, sched_depth, bf, fairtree):
         """
@@ -977,15 +1021,8 @@ class Controller:
         # Remove this job's power usage from the total cluster power usage
         self.power_usage -= job.true_node_power * job.nodes / 1e+6
 
-        # Add this job's energy usage to the total energy used by the cluster:
-        # its node count over each stretch of node_timeline, up to its end. A
-        # shrunk job ran more nodes before its shrinks, and a job ended by a
-        # node-down event ran only until then (R3, #30).
-        stretches = job.node_timeline + [(job.end, 0)]
-        self.total_energy += job.true_node_power * sum(
-            nodes * (until - since).total_seconds()
-            for (since, nodes), (until, _) in zip(stretches, stretches[1:])
-        ) / 1e+9
+        # Add this job's energy usage to the total energy used by the cluster
+        self.total_energy += self._job_energy(job, job.end)
 
         # End the job (set nodes free, update qos quotas, set job state to COMPLETED
         job.end_job()

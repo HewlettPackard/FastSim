@@ -147,8 +147,17 @@ stats['running_at_init'] = len(c.running_jobs)
 c.run_sim()
 print()
 
-# end-of-run: all jobs finished, so every tracked quota should be back to its initial value
-# (plus whatever jobs running at init consumed, which were released on finish).
+# end-of-run: the run stops at sim_end (#29), so jobs may still be running or
+# waiting. Give back what they hold, as ending or cancelling them would (QOS
+# counts only; the jobs and the results are untouched); then every tracked
+# quota should be back to its initial value.
+for job in c.running_jobs:
+    job.partition_qos.job_ended(job)
+for where, _, job in c.queue.unstarted_jobs():
+    if where in ("main queue", "reservation queue", "waiting on a dependency"):
+        job.partition_qos.job_cancelled(job)
+stats['running_at_end'] = len(c.running_jobs)
+stats['unstarted_at_end'] = len(c.queue.unstarted_jobs())
 for q in qs:
     s0, s1 = start_quota[id(q)], snap(q)
     for a in QUOTA_ATTRS:

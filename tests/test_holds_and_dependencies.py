@@ -1,4 +1,6 @@
 """End-to-end runs for job-queue holds, dependencies and limits (#18)."""
+import pandas as pd
+
 from sim_inputs import JOB_HEADER, SLURM_CONF, job, run_sim
 
 HEADER = JOB_HEADER + "|JobName|SubmitLine"
@@ -83,7 +85,8 @@ def test_pending_singletons_with_the_same_name_run_in_submit_order(tmp_path):
 def test_a_job_rejected_at_submit_lifts_dependencies_on_it(tmp_path, capsys):
     # Q2: user z's association has MaxJobs=0, so job 1 is rejected at
     # submit. SLURM lifts a dependency on a job it has no record of; before,
-    # job 2 waited forever and silently vanished from the results.
+    # job 2 waited forever and silently vanished from the results. Job 1 is
+    # in the results with no start (#29).
     assocs_dump = (
         "User|Account|ParentName|Partition|Shares|MaxJobs|MaxSubmit\n"
         "|a|root||1||\n"
@@ -94,20 +97,24 @@ def test_a_job_rejected_at_submit_lifts_dependencies_on_it(tmp_path, capsys):
         row("1", "00:01", "00:01", "01:00", user="z", name="a"),
         row("2", "00:02", "01:00", "02:00", line=depends("afterok:1")),
     ], header=HEADER, assocs_dump=assocs_dump)
-    assert list(results.index) == ["2"]
+    assert list(results.index) == ["2", "1"]
+    assert results.loc["1", "state"] == "REJECTED" and pd.isna(results.loc["1", "start"])
     assert "rejected at submit: zero association quota" in capsys.readouterr().out
 
 
-def test_jobs_left_waiting_at_the_end_are_reported_not_recorded(tmp_path, capsys):
+def test_jobs_left_waiting_at_the_end_are_reported_and_recorded_with_no_start(tmp_path, capsys):
     # Q2: jobs 1 and 2 wait on each other (SLURM would refuse the cycle,
-    # but it leaves jobs waiting at the end). The run ends when nothing is
-    # queued or running; the leftovers are logged, with no rows added.
+    # but it leaves jobs waiting at the end). The run goes on to sim_end
+    # while they wait; they are logged and written with no start (#29).
     results = run_sim(tmp_path, SLURM_CONF, [
         row("1", "00:01", "00:01", "01:00", name="a", line=depends("afterok:2")),
         row("2", "00:02", "00:02", "01:00", name="b", line=depends("afterok:1")),
         row("3", "00:03", "00:03", "01:00", name="c"),
     ], header=HEADER)
-    assert list(results.index) == ["3"]
+    assert list(results.index) == ["3", "1", "2"]
+    assert list(results.state) == ["COMPLETED", "DEPENDENCY", "DEPENDENCY"]
+    assert results.loc[["1", "2"], "start"].isna().all()
     out = capsys.readouterr().out
-    assert "WARNING: 2 jobs never started and are not in the results:" in out
-    assert "2  waiting on a dependency: dependency never satisfied" in out
+    assert ("WARNING: 2 jobs had not started when the run ended at 2024-01-0" in out
+            and "are in the results with no start:" in out)
+    assert "2  waiting on a dependency: dependency not satisfied" in out

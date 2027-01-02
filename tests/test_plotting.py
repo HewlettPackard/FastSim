@@ -56,3 +56,20 @@ def test_wait_events_count_each_node_of_a_job():
     wait = dict(zip(_hours_to_datetime(events.time), events.avg_wait))
     assert wait[pd.Timestamp("2024-01-02 03:00")] == pytest.approx(5 / 3)
     assert wait[pd.Timestamp("2024-01-02 04:00")] == pytest.approx(4 - 4 / 3)
+
+
+def test_a_job_that_never_started_waits_to_the_end_of_the_curve():
+    # #29: the run stops at sim_end, so a job can have no start. Job a waits
+    # 01:00-04:00; job b, submitted at 02:00, never starts. At 04:00 only b
+    # is left, having waited 2 h; nothing leaves the queue after that.
+    df = pd.DataFrame({
+        "submit": pd.to_datetime(["2024-01-02 01:00", "2024-01-02 02:00"]),
+        "start": pd.to_datetime(["2024-01-02 04:00", None]),
+        "nodes": [1, 1],
+    })
+    events = compute_wait_event_df(df)
+    assert list(_hours_to_datetime(events.time)) == list(pd.to_datetime([
+        "2024-01-02 01:00", "2024-01-02 02:00", "2024-01-02 04:00",
+    ]))
+    waits = events.avg_wait.tolist()
+    assert pd.isna(waits[0]) and waits[1:] == [1.0, 2.0]
