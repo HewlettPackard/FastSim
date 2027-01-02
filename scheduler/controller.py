@@ -41,6 +41,8 @@ import logging
 
 import heapq
 import itertools
+import bisect
+from operator import itemgetter
 
 from aux_funcs import print_and_log, mark_skip, job_history_to_df
 
@@ -49,6 +51,52 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.rule import Rule
 from rich import box
+
+class BackfillBlocks(dict):
+    """
+    One reservation's backfill map, {(start, end): set(nodes)}, kept in time
+    order, as SLURM keeps node_space (a list of time slots linked in order,
+    which each job's test walks from the start and `_add_reservation` splits
+    in place; backfill.c). So each test reads the blocks in order instead of
+    sorting them (#34, B8).
+
+    A missing block is created empty, as with defaultdict(set). The order
+    follows blocks added and removed with `[]`, `del` and `pop`; the other
+    dict methods that add or remove keys raise, so it can't fall out of step.
+    """
+
+    def __init__(self, blocks=()):
+        super().__init__(blocks)
+        # The (interval, nodes) pairs, sorted by interval
+        self.in_order = sorted(super().items(), key=itemgetter(0))
+
+    def __missing__(self, interval):
+        nodes = set()
+        self[interval] = nodes
+        return nodes
+
+    def __setitem__(self, interval, nodes):
+        if interval in self:
+            del self[interval]
+        super().__setitem__(interval, nodes)
+        bisect.insort(self.in_order, (interval, nodes), key=itemgetter(0))
+
+    def __delitem__(self, interval):
+        super().__delitem__(interval)
+        del self.in_order[bisect.bisect_left(self.in_order, interval, key=itemgetter(0))]
+
+    def pop(self, interval):
+        nodes = self.get(interval)
+        del self[interval]
+        return nodes
+
+    def _out_of_order(self, *args, **kwargs):
+        raise NotImplementedError(
+            "BackfillBlocks changes only with [], del and pop, which keep it in order"
+        )
+
+    update = setdefault = popitem = clear = __ior__ = _out_of_order
+
 
 class Controller:
     """
@@ -1357,6 +1405,9 @@ class Controller:
                                 bf_nodes_free_now_max_reqtimes[node] = dur
                             # bf_nodes_free_now_max_reqtimes[node] = interval_f - interval_i
 
+            # Sorted once, here; tests read it in order (#34, B8)
+            self.bf_free_blocks[resv] = BackfillBlocks(bf_free_blocks)
+
         # Get the maximum request time for Backfilling for each reservation
         self.bf_max_reqtime = {
             resv : max(nodes_free_now_max_reqtimes.values()) if nodes_free_now_max_reqtimes else 0
@@ -1555,8 +1606,9 @@ class Controller:
             # The (interval, {nodes}) that can potentially accomodate this job
             selected_intervals = defaultdict(set)
 
-            # Sort the free blocks by the beginning time of the interval
-            sorted_free_blocks = sorted(free_blocks.items(), key=lambda block: block[0])
+            # The free blocks by the beginning time of the interval (a copy,
+            # as a plan changes the map)
+            sorted_free_blocks = list(free_blocks.in_order)
 
             try:
                 # Get the beginning time of the earliest interval in the reservation
@@ -1745,8 +1797,11 @@ class Controller:
                     )
                     
                     # Bookkeeping to update backfill state based on selected nodes assigned to job
+                    # (a set, so each block's intersection walks the smaller
+                    # of the two; #34, B8)
+                    chosen = set(selected_nodes)
                     for selected_interval, nodes in selected_intervals.items():
-                        nodes = nodes.intersection(selected_nodes)
+                        nodes = nodes & chosen
                         if not nodes:
                             continue
 
